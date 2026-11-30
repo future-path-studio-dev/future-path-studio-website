@@ -1,8 +1,11 @@
+name: CI
+
 on:
   push:
     branches:
       - develop
       - week1-regan
+      - week4-regan
 
   pull_request:
     branches:
@@ -47,3 +50,11 @@ jobs:
 
       - name: Run Playwright tests
         run: npx playwright test
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 30
