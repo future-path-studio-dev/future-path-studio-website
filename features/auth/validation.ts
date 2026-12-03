@@ -23,6 +23,9 @@ export const messages = {
   passwordMismatch: "Passwords do not match.", // Figma 142:205
   termsRequired: "Please agree to the Terms and Privacy Policy.",
   nameTooLong: `Please use ${NAME_MAX_LENGTH} characters or fewer.`,
+  // Returned by the server when Supabase rejects a password.
+  passwordWeak: "Please choose a stronger password.",
+  passwordSame: "Please choose a password you have not used before.",
 } as const;
 
 export type LoginValues = { email: string; password: string; remember: boolean };
@@ -35,10 +38,12 @@ export type RegisterValues = {
   terms: boolean;
 };
 export type ForgotValues = { email: string };
+export type ResetValues = { password: string; confirmPassword: string };
 
 export type LoginField = "email" | "password";
 export type RegisterField = "firstName" | "lastName" | "email" | "password" | "confirmPassword" | "terms";
 export type ForgotField = "email";
+export type ResetField = "password" | "confirmPassword";
 export type FieldErrors<F extends string> = Partial<Record<F, string>>;
 
 export const loginFields: readonly LoginField[] = ["email", "password"];
@@ -110,6 +115,17 @@ export function validateRegister(values: RegisterValues): FieldErrors<RegisterFi
   return collect(registerFields, (field) => validateRegisterField(field, values));
 }
 
+export const resetFields: readonly ResetField[] = ["password", "confirmPassword"];
+
+// The Reset Password form uses the same new-password rules as Register.
+export function validateResetField(field: ResetField, values: ResetValues): string | undefined {
+  return field === "password" ? validateNewPassword(values.password) : validateConfirm(values.password, values.confirmPassword);
+}
+
+export function validateReset(values: ResetValues): FieldErrors<ResetField> {
+  return collect(resetFields, (field) => validateResetField(field, values));
+}
+
 export function validateForgot(values: ForgotValues): FieldErrors<ForgotField> {
   const email = validateEmail(values.email);
   return email ? { email } : {};
@@ -146,4 +162,8 @@ export function readRegister(formData: FormData): RegisterValues {
 
 export function readForgot(formData: FormData): ForgotValues {
   return { email: text(formData, "email") };
+}
+
+export function readReset(formData: FormData): ResetValues {
+  return { password: text(formData, "password"), confirmPassword: text(formData, "confirmPassword") };
 }

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useActionState, useState } from "react";
 import { signIn } from "@/features/auth/authService";
-import { unavailableMessage } from "@/features/auth/content";
+import { unconfirmedMessage, unavailableMessage } from "@/features/auth/content";
 import { idleResult, type LoginResult } from "@/features/auth/types";
 import { loginFields, validateLogin, validateLoginField, type LoginField, type LoginValues } from "@/features/auth/validation";
 import AuthCheckbox from "./AuthCheckbox";
@@ -16,7 +16,7 @@ import { useAuthForm } from "./useAuthForm";
 // Figma Login form card: default 11:9, filled 136:84, error 136:141, success 136:200.
 export default function LoginForm() {
   const [result, formAction, pending] = useActionState<LoginResult, FormData>(signIn, idleResult);
-  const form = useAuthForm<LoginValues, LoginField>({
+  const form = useAuthForm<LoginValues, LoginField, "unconfirmed">({
     initial: { email: "", password: "", remember: false },
     fields: loginFields,
     result,
@@ -31,7 +31,7 @@ export default function LoginForm() {
       <AuthSuccess
         heading="Login successful."
         body="Welcome back! You have signed in to The Future Path Studio."
-        action={{ label: "Continue", href: "/" }}
+        action={{ label: "Continue", href: "/client" }}
       />
     );
   }
@@ -43,13 +43,15 @@ export default function LoginForm() {
       ? `Please correct ${form.errorCount === 1 ? "1 error" : `${form.errorCount} errors`} in the form.`
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
-        : rejected
-          ? "Incorrect email or password. Please try again."
-          : result.status === "error"
-            ? "Something went wrong. Please try again."
-            : googleNotice
-              ? "Continue with Google is not available yet."
-              : "";
+        : result.status === "unconfirmed"
+          ? `${unconfirmedMessage.title} ${unconfirmedMessage.body}`
+          : rejected
+            ? "Incorrect email or password. Please try again."
+            : result.status === "error"
+              ? "Something went wrong. Please try again."
+              : googleNotice
+                ? "Continue with Google is not available yet."
+                : "";
 
   return (
     <>
@@ -61,6 +63,11 @@ export default function LoginForm() {
       </p>
       {rejected ? <AuthNotice id="login-error" tone="error" title="Incorrect email or password. Please try again." /> : null}
       {!pending && result.status === "error" ? <AuthNotice tone="error" title="Something went wrong. Please try again." /> : null}
+      {!pending && result.status === "unconfirmed" ? (
+        <AuthNotice tone="info" title={unconfirmedMessage.title}>
+          {unconfirmedMessage.body}
+        </AuthNotice>
+      ) : null}
       {!pending && result.status === "unavailable" ? (
         <AuthNotice tone="info" title={unavailableMessage.title}>
           {unavailableMessage.body}

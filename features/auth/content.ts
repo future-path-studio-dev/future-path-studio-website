@@ -23,6 +23,13 @@ export const registerPanel = {
   ],
 } as const;
 
+// Not in Figma. Shown when the credentials are correct but the email address
+// has not been confirmed yet; no session is created.
+export const unconfirmedMessage = {
+  title: "Please confirm your email address.",
+  body: "We sent you a confirmation link when you registered. Open it to activate your account, then log in again.",
+} as const;
+
 // Not in Figma. Shown after a valid submission while no authentication
 // provider is configured, so nobody is told they signed in when they did not.
 export const unavailableMessage = {

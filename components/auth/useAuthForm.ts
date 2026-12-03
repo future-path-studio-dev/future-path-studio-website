@@ -4,10 +4,10 @@ import { startTransition, useEffect, useRef, useState, type FormEvent } from "re
 import type { AuthResult } from "@/features/auth/types";
 import type { FieldErrors } from "@/features/auth/validation";
 
-type Options<V, F extends string> = {
+type Options<V, F extends string, E extends string> = {
   initial: V;
   fields: readonly F[];
-  result: AuthResult<F>;
+  result: AuthResult<F, E>;
   /** The useActionState dispatcher for this form's Server Action. */
   action: (formData: FormData) => void;
   validate: (values: V) => FieldErrors<F>;
@@ -19,7 +19,7 @@ type Options<V, F extends string> = {
 // Shared client state for the auth forms: browser validation on submit, live
 // re-validation after the first attempt, server validation results, and focus
 // moved to the first invalid field.
-export function useAuthForm<V extends Record<string, unknown>, F extends string & keyof V>({
+export function useAuthForm<V extends Record<string, unknown>, F extends string & keyof V, E extends string = never>({
   initial,
   fields,
   result,
@@ -27,7 +27,7 @@ export function useAuthForm<V extends Record<string, unknown>, F extends string 
   validate,
   validateField,
   dependents = {},
-}: Options<V, F>) {
+}: Options<V, F, E>) {
   const [values, setValues] = useState<V>(initial);
   const [errors, setErrors] = useState<FieldErrors<F>>({});
   const [attempted, setAttempted] = useState(false);
@@ -37,7 +37,7 @@ export function useAuthForm<V extends Record<string, unknown>, F extends string 
 
   if (result !== handled) {
     setHandled(result);
-    if (result.status === "invalid") {
+    if (result.status === "invalid" && "errors" in result) {
       setErrors(result.errors);
       setAttempted(true);
       setFocusRequest((n) => n + 1);
