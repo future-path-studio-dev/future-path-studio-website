@@ -72,6 +72,31 @@ describe('verified recovery', () => {
     expect(recovery.auth.verifyOtp.mock.invocationCallOrder[0]).toBeLessThan(recovery.auth.updateUser.mock.invocationCallOrder[0]);
   });
 
+  it('a successful global sign-out needs no extra local revocation', async () => {
+    await submit(valid);
+    expect(recovery.auth.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed global sign-out once', async () => {
+    recovery.auth.signOut.mockResolvedValueOnce({ error: authError('unexpected_failure', 500) });
+    expect(await submit(valid)).toEqual({ status: 'success' });
+    expect(recovery.auth.signOut.mock.calls).toEqual([[{ scope: 'global' }], [{ scope: 'global' }]]);
+  });
+
+  it('tells the user when other sessions could not be revoked, and still revokes the recovery session', async () => {
+    recovery.auth.signOut
+      .mockResolvedValueOnce({ error: authError('unexpected_failure', 500) })
+      .mockResolvedValueOnce({ error: authError('unexpected_failure', 502) });
+    expect(await submit(valid)).toEqual({ status: 'success_sessions_active' });
+    expect(recovery.auth.signOut.mock.calls).toEqual([[{ scope: 'global' }], [{ scope: 'global' }], [{ scope: 'local' }]]);
+  });
+
+  it('revokes the recovery session when updateUser throws', async () => {
+    recovery.auth.updateUser.mockRejectedValueOnce(new Error('socket hang up'));
+    expect(await submit(valid)).toEqual({ status: 'error' });
+    expect(recovery.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+  });
+
   it('validates the new password before using the one-time token', async () => {
     expect(await submit({ ...valid, password: 'short', confirmPassword: 'short' })).toEqual({
       status: 'invalid',

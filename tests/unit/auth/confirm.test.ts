@@ -64,9 +64,15 @@ describe('confirmEmail', () => {
     expect(verifier.auth.verifyOtp).toHaveBeenCalledWith({ type: 'email', token_hash: TOKEN });
   });
 
-  it('does not sign the visitor in: the confirmation session is revoked immediately', async () => {
+  it('does not sign the visitor in: only the new confirmation session is revoked', async () => {
     await expect(confirmEmail(idle, formData({ token_hash: TOKEN }))).rejects.toThrow(RedirectSignal);
-    expect(verifier.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    // "local" revokes just this session; the account's other sessions are untouched.
+    expect(verifier.auth.signOut.mock.calls).toEqual([[{ scope: 'local' }]]);
+  });
+
+  it('still confirms when revoking the temporary session fails', async () => {
+    verifier.auth.signOut.mockResolvedValueOnce({ error: authError('unexpected_failure', 500) });
+    await expect(confirmEmail(idle, formData({ token_hash: TOKEN }))).rejects.toThrow(new RedirectSignal('/auth/confirmed'));
   });
 
   it('leaves an existing session in the browser untouched (no account switching)', async () => {

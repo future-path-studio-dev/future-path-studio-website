@@ -20,9 +20,10 @@ export type ForgotResult = AuthResult<ForgotField>;
 /**
  * "expired": the reset link is invalid, expired or already used (or Supabase
  * demanded reauthentication). "password_rejected": the link was valid and is now
- * used up, but Supabase rejected the new password.
+ * used up, but Supabase rejected the new password. "success_sessions_active":
+ * the password changed, but other sessions could not be revoked.
  */
-export type ResetResult = AuthResult<ResetField, "expired" | "password_rejected">;
+export type ResetResult = AuthResult<ResetField, "expired" | "password_rejected" | "success_sessions_active">;
 /** Email confirmation succeeds by redirecting to /auth/confirmed. */
 export type ConfirmResult = { status: "idle" } | { status: "invalid_link" } | { status: "unavailable" } | { status: "error" };
 export type SignOutResult = { status: "idle" } | { status: "unavailable" } | { status: "error" };

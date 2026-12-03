@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import AuthLinkProblem from "@/components/auth/AuthLinkProblem";
 import AuthShell from "@/components/auth/AuthShell";
-import ResetPasswordForm from "@/components/auth/ResetPasswordForm";
+import { ResetPasswordGate } from "@/components/auth/EmailLinkGates";
 import { loginPanel } from "@/features/auth/content";
-import { parseEmailLink, RECOVERY_LINK_TYPE } from "@/features/auth/emailLinks";
 import loginIllustration from "@/public/images/auth/login-illustration.png";
 
 export const metadata: Metadata = {
@@ -31,9 +29,4 @@ export default function ResetPasswordPage({ searchParams }: PageProps<"/reset-pa
       </Suspense>
     </AuthShell>
   );
-}
-
-async function ResetPasswordGate({ searchParams }: { searchParams: PageProps<"/reset-password">["searchParams"] }) {
-  const tokenHash = parseEmailLink(await searchParams, RECOVERY_LINK_TYPE);
-  return tokenHash ? <ResetPasswordForm tokenHash={tokenHash} /> : <AuthLinkProblem kind="reset" />;
 }

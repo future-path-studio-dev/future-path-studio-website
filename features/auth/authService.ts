@@ -129,6 +129,8 @@ export async function resetPassword(_previous: ResetResult, formData: FormData):
     switch (outcome) {
       case "success":
         return { status: "success" };
+      case "success_sessions_not_revoked":
+        return { status: "success_sessions_active" };
       case "password_rejected":
         return { status: "password_rejected" };
       case "invalid_link":

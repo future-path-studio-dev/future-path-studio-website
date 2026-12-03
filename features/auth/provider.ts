@@ -26,8 +26,15 @@ export type ConfirmEmailOutcome = "confirmed" | "invalid_link";
  * rejected the password (too weak, or the same as the current one).
  * "reauthentication_needed": Supabase demanded reauthentication even for a
  * freshly verified recovery; the change is refused and a new link is required.
+ * "success_sessions_not_revoked": the password changed, but revoking the
+ * account's other sessions failed; the user must be told.
  */
-export type ResetPasswordOutcome = "success" | "invalid_link" | "password_rejected" | "reauthentication_needed";
+export type ResetPasswordOutcome =
+  | "success"
+  | "success_sessions_not_revoked"
+  | "invalid_link"
+  | "password_rejected"
+  | "reauthentication_needed";
 
 export interface AuthProvider {
   /** Verify credentials and start a session (sets the session cookies). Unconfirmed accounts never get a session. */
@@ -40,7 +47,8 @@ export interface AuthProvider {
   confirmEmail(input: { tokenHash: string }): Promise<ConfirmEmailOutcome>;
   /**
    * Verify a one-time recovery link and set the new password in the same
-   * request, then end every session for that account. An existing signed-in
+   * request, then revoke the refresh tokens of every session for that account
+   * (issued access tokens stay valid until they expire). An existing signed-in
    * session is never enough to change the password.
    */
   resetPassword(input: { tokenHash: string; password: string }): Promise<ResetPasswordOutcome>;

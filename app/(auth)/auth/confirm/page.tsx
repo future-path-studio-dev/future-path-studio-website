@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import AuthLinkProblem from "@/components/auth/AuthLinkProblem";
 import AuthShell from "@/components/auth/AuthShell";
-import ConfirmEmailForm from "@/components/auth/ConfirmEmailForm";
+import { ConfirmEmailGate } from "@/components/auth/EmailLinkGates";
 import { registerPanel } from "@/features/auth/content";
-import { CONFIRM_LINK_TYPE, parseEmailLink } from "@/features/auth/emailLinks";
 import registerIllustration from "@/public/images/auth/register-illustration.png";
 
 export const metadata: Metadata = {
@@ -30,9 +28,4 @@ export default function ConfirmEmailPage({ searchParams }: PageProps<"/auth/conf
       </Suspense>
     </AuthShell>
   );
-}
-
-async function ConfirmEmailGate({ searchParams }: { searchParams: PageProps<"/auth/confirm">["searchParams"] }) {
-  const tokenHash = parseEmailLink(await searchParams, CONFIRM_LINK_TYPE);
-  return tokenHash ? <ConfirmEmailForm tokenHash={tokenHash} /> : <AuthLinkProblem kind="confirm" />;
 }

@@ -22,6 +22,12 @@ function isLinkRejection(error: AuthError): boolean {
   return typeof error.status === "number" && error.status >= 400 && error.status < 500;
 }
 
+/** Revokes only the session held by this (isolated) client. Never throws; logs codes only. */
+async function revokeThisSession(client: SupabaseClient, label: string): Promise<void> {
+  const { error } = await client.auth.signOut({ scope: "local" });
+  if (error) console.error(`Revoking the ${label} session failed`, error.code ?? error.status);
+}
+
 export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedClient: () => SupabaseClient): AuthProvider {
   return {
     async signIn({ email, password }) {
@@ -78,13 +84,12 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedCli
         if (isLinkRejection(error)) return "invalid_link";
         throw error;
       }
-      // Verification confirms the address and returns a session. Revoke it at
-      // once: the visitor signs in with their own password, so a confirmation
-      // link sent by someone else cannot sign them into that person's account.
-      if (data.session) {
-        const { error: signOutError } = await client.auth.signOut({ scope: "local" });
-        if (signOutError) console.error("Revoking the confirmation session failed", signOutError.code ?? signOutError.status);
-      }
+      // Verification confirms the address and returns a new session that only
+      // exists in this client's memory. Revoke just that session ("local"):
+      // the visitor signs in with their own password, so a confirmation link
+      // sent by someone else cannot sign them into that person's account.
+      // The account's other sessions are not affected.
+      if (data.session) await revokeThisSession(client, "confirmation");
       return "confirmed";
     },
 
@@ -96,22 +101,34 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedCli
         throw error;
       }
 
-      let changed = false;
+      let updateError: AuthError | null;
       try {
-        const { error: updateError } = await client.auth.updateUser({ password });
-        if (updateError) {
-          if (hasCode(updateError, "weak_password", "same_password")) return "password_rejected";
-          if (hasCode(updateError, "reauthentication_needed", "reauthentication_not_valid")) return "reauthentication_needed";
-          throw updateError;
-        }
-        changed = true;
-        return "success";
-      } finally {
-        // After a change, revoke every session for the account (including any
-        // an attacker may hold). Otherwise revoke just this recovery session.
-        const { error: signOutError } = await client.auth.signOut({ scope: changed ? "global" : "local" });
-        if (signOutError) console.error("Ending sessions after password reset failed", signOutError.code ?? signOutError.status);
+        ({ error: updateError } = await client.auth.updateUser({ password }));
+      } catch (thrown) {
+        await revokeThisSession(client, "recovery");
+        throw thrown;
       }
+      if (updateError) {
+        // The token is used up either way; do not leave the recovery session alive.
+        await revokeThisSession(client, "recovery");
+        if (hasCode(updateError, "weak_password", "same_password")) return "password_rejected";
+        if (hasCode(updateError, "reauthentication_needed", "reauthentication_not_valid")) return "reauthentication_needed";
+        throw updateError;
+      }
+
+      // The password changed. Revoke the refresh tokens of every session for
+      // the account (including any an attacker may hold). Access tokens that
+      // were already issued stay valid until they expire (JWT expiry, 1 hour by
+      // default), so this is not an instant sign-out everywhere.
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const { error: globalError } = await client.auth.signOut({ scope: "global" });
+        if (!globalError) return "success";
+        console.error(`Global sign-out after password reset failed (attempt ${attempt})`, globalError.code ?? globalError.status);
+      }
+      // A failed global sign-out keeps the local session, so at least revoke
+      // the recovery session, then tell the user other sessions may remain.
+      await revokeThisSession(client, "recovery");
+      return "success_sessions_not_revoked";
     },
 
     async signOut() {

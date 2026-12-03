@@ -18,7 +18,7 @@ import { useAuthForm } from "./useAuthForm";
 // a hidden field and is verified by the Server Action together with the change.
 export default function ResetPasswordForm({ tokenHash }: { tokenHash: string }) {
   const [result, formAction, pending] = useActionState<ResetResult, FormData>(resetPassword, idleResult);
-  const form = useAuthForm<ResetValues, ResetField, "expired" | "password_rejected">({
+  const form = useAuthForm<ResetValues, ResetField, "expired" | "password_rejected" | "success_sessions_active">({
     initial: { password: "", confirmPassword: "" },
     fields: resetFields,
     result,
@@ -32,7 +32,17 @@ export default function ResetPasswordForm({ tokenHash }: { tokenHash: string }) 
     return (
       <AuthSuccess
         heading="Password updated"
-        body="Your password has been changed and you have been signed out on all devices. Log in with your new password."
+        body="Your password has been changed. Log in with your new password. Other devices are being signed out; on some this can take up to an hour."
+        action={{ label: "Continue to Login", href: "/login" }}
+      />
+    );
+  }
+
+  if (!pending && result.status === "success_sessions_active") {
+    return (
+      <AuthSuccess
+        heading="Password updated"
+        body="Your password has been changed, but we couldn't sign out your other devices automatically. If you think someone else has access to your account, email hello@futurepathstudio.com."
         action={{ label: "Continue to Login", href: "/login" }}
       />
     );
