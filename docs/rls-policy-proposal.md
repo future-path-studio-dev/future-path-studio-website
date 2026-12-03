@@ -11,7 +11,7 @@ This document proposes access-control rules for the six database tables. These r
 
 ## 2. Proposed access permissions
 
-| Table | Public visitors | Authenticated users | Admin |
+| Table | Public visitors | Authenticated users | Adminsss |
 |---|---|---|---|
 | profiles | No access | Own profile only | All profiles |
 | services | Published services only | Published services only | Full access |
