@@ -1,79 +1,103 @@
-import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { authError, fakeSupabase, type FakeSupabase } from '../support/fakeSupabase';
+import { authError, fakeSupabase, formData, RedirectSignal, type FakeSupabase } from '../support/fakeSupabase';
 
-// Email confirmation and password recovery link handler (/auth/confirm).
-const client: { current: FakeSupabase | null } = { current: null };
+// Email confirmation: the link opens a page; the token is used only when the
+// visitor presses "Confirm email" (the confirmEmail Server Action).
+const cookieClient: { current: FakeSupabase | null } = { current: null };
+const isolatedClient: { current: FakeSupabase | null } = { current: null };
 
 vi.mock('@/lib/supabase/server', () => ({
-  createSupabaseServerClient: async () => client.current,
+  createSupabaseServerClient: async () => cookieClient.current,
+  createIsolatedSupabaseClient: () => isolatedClient.current,
+}));
+vi.mock('next/navigation', () => ({
+  redirect: (url: string) => {
+    throw new RedirectSignal(url);
+  },
 }));
 
-const { GET } = await import('@/app/(auth)/auth/confirm/route');
-const { safeNext } = await import('@/features/auth/redirects');
+const { confirmEmail } = await import('@/features/auth/authService');
+const { CONFIRM_LINK_TYPE, RECOVERY_LINK_TYPE, parseEmailLink, readTokenHash } = await import('@/features/auth/emailLinks');
 
-let supabase: FakeSupabase;
+const idle = { status: 'idle' } as const;
+const TOKEN = 'pkce_0123456789abcdef0123456789abcdef';
+
+let existingSession: FakeSupabase;
+let verifier: FakeSupabase;
 
 beforeEach(() => {
-  supabase = fakeSupabase();
-  client.current = supabase;
+  existingSession = fakeSupabase();
+  verifier = fakeSupabase();
+  cookieClient.current = existingSession;
+  isolatedClient.current = verifier;
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-async function visit(query: string) {
-  const response = await GET(new NextRequest(new URL(`/auth/confirm${query}`, 'http://localhost:3000')));
-  const location = new URL(response.headers.get('location') ?? '');
-  return { status: response.status, origin: location.origin, path: location.pathname, cacheControl: response.headers.get('cache-control') };
-}
-
-describe('email confirmation', () => {
-  it('verifies a sign-up link and sends the user to the client portal', async () => {
-    const result = await visit('?token_hash=abc&type=signup');
-    expect(supabase.auth.verifyOtp).toHaveBeenCalledWith({ type: 'signup', token_hash: 'abc' });
-    expect(result).toMatchObject({ status: 307, path: '/client', cacheControl: 'private, no-store' });
-  });
-
-  it('sends a recovery link to the reset password page', async () => {
-    expect((await visit('?token_hash=abc&type=recovery')).path).toBe('/reset-password');
-  });
-
-  it('exchanges a PKCE code from the default email templates', async () => {
-    const result = await visit('?code=pkce-code&next=%2Freset-password');
-    expect(supabase.auth.exchangeCodeForSession).toHaveBeenCalledWith('pkce-code');
-    expect(result.path).toBe('/reset-password');
-  });
-
-  it('shows the link error page for an expired or used link', async () => {
-    supabase.auth.verifyOtp.mockResolvedValueOnce({ data: { user: null as never, session: null as never }, error: authError('otp_expired', 403) });
-    expect((await visit('?token_hash=old&type=signup')).path).toBe('/auth/error');
-  });
-
-  it('rejects unknown link types and missing parameters', async () => {
-    expect((await visit('?token_hash=abc&type=bogus')).path).toBe('/auth/error');
-    expect((await visit('')).path).toBe('/auth/error');
-    expect(supabase.auth.verifyOtp).not.toHaveBeenCalled();
-  });
-
-  it('fails safely when Supabase is not configured', async () => {
-    client.current = null;
-    expect((await visit('?token_hash=abc&type=signup')).path).toBe('/auth/error');
-  });
-
-  it('ignores off-site "next" destinations (no open redirect)', async () => {
-    for (const next of ['//evil.example', 'https://evil.example', '/\\evil.example', '/client/../../evil', '/login']) {
-      const result = await visit(`?token_hash=abc&type=signup&next=${encodeURIComponent(next)}`);
-      expect(result.origin).toBe('http://localhost:3000');
-      expect(result.path).toBe('/client');
+describe('link parsing (allowed and rejected callback types)', () => {
+  it('accepts only type=email on the confirmation page', () => {
+    expect(parseEmailLink({ token_hash: TOKEN, type: 'email' }, CONFIRM_LINK_TYPE)).toBe(TOKEN);
+    for (const type of ['signup', 'recovery', 'magiclink', 'invite', 'email_change', 'EMAIL', '', undefined]) {
+      expect(parseEmailLink({ token_hash: TOKEN, type }, CONFIRM_LINK_TYPE)).toBeNull();
     }
+  });
+
+  it('accepts only type=recovery on the reset page', () => {
+    expect(parseEmailLink({ token_hash: TOKEN, type: 'recovery' }, RECOVERY_LINK_TYPE)).toBe(TOKEN);
+    for (const type of ['email', 'signup', 'magiclink', 'invite']) {
+      expect(parseEmailLink({ token_hash: TOKEN, type }, RECOVERY_LINK_TYPE)).toBeNull();
+    }
+  });
+
+  it('rejects missing, repeated, malformed or oversized tokens', () => {
+    expect(parseEmailLink({ type: 'email' }, CONFIRM_LINK_TYPE)).toBeNull();
+    expect(parseEmailLink({ token_hash: [TOKEN, TOKEN], type: 'email' }, CONFIRM_LINK_TYPE)).toBeNull();
+    expect(parseEmailLink({ token_hash: 'abc', type: 'email' }, CONFIRM_LINK_TYPE)).toBeNull();
+    expect(parseEmailLink({ token_hash: `${TOKEN}<script>`, type: 'email' }, CONFIRM_LINK_TYPE)).toBeNull();
+    expect(parseEmailLink({ token_hash: 'a'.repeat(513), type: 'email' }, CONFIRM_LINK_TYPE)).toBeNull();
+    expect(readTokenHash(formData({ token_hash: '../../etc' }))).toBeNull();
   });
 });
 
-describe('safeNext', () => {
-  it('allows only portal and reset paths', () => {
-    expect(safeNext('/client')).toBe('/client');
-    expect(safeNext('/client/enquiries')).toBe('/client/enquiries');
-    expect(safeNext('/reset-password')).toBe('/reset-password');
-    expect(safeNext('/clientele')).toBeNull();
-    expect(safeNext(null)).toBeNull();
+describe('confirmEmail', () => {
+  it('verifies the token as an email confirmation and sends the visitor to log in', async () => {
+    await expect(confirmEmail(idle, formData({ token_hash: TOKEN }))).rejects.toThrow(new RedirectSignal('/auth/confirmed'));
+    expect(verifier.auth.verifyOtp).toHaveBeenCalledWith({ type: 'email', token_hash: TOKEN });
+  });
+
+  it('does not sign the visitor in: the confirmation session is revoked immediately', async () => {
+    await expect(confirmEmail(idle, formData({ token_hash: TOKEN }))).rejects.toThrow(RedirectSignal);
+    expect(verifier.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+  });
+
+  it('leaves an existing session in the browser untouched (no account switching)', async () => {
+    await expect(confirmEmail(idle, formData({ token_hash: TOKEN }))).rejects.toThrow(RedirectSignal);
+    expect(existingSession.auth.verifyOtp).not.toHaveBeenCalled();
+    expect(existingSession.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('ignores any redirect target posted with the form', async () => {
+    const data = formData({ token_hash: TOKEN, next: 'https://evil.example', redirect_to: '//evil.example' });
+    await expect(confirmEmail(idle, data)).rejects.toThrow(new RedirectSignal('/auth/confirmed'));
+  });
+
+  it('shows the link problem state for an expired or used token', async () => {
+    verifier.auth.verifyOtp.mockResolvedValueOnce({ data: { user: null as never, session: null as never }, error: authError('otp_expired', 403) });
+    expect(await confirmEmail(idle, formData({ token_hash: TOKEN }))).toEqual({ status: 'invalid_link' });
+  });
+
+  it('rejects a missing or malformed token without calling Supabase', async () => {
+    expect(await confirmEmail(idle, formData({}))).toEqual({ status: 'invalid_link' });
+    expect(await confirmEmail(idle, formData({ token_hash: 'x y' }))).toEqual({ status: 'invalid_link' });
+    expect(verifier.auth.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it('reports Auth server outages as a generic error without logging the token', async () => {
+    const log = vi.spyOn(console, 'error');
+    verifier.auth.verifyOtp.mockResolvedValueOnce({
+      data: { user: null as never, session: null as never },
+      error: authError('unexpected_failure', 500, `boom ${TOKEN}`),
+    });
+    expect(await confirmEmail(idle, formData({ token_hash: TOKEN }))).toEqual({ status: 'error' });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN);
   });
 });

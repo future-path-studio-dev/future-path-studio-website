@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSiteUrl, getSupabaseConfig } from '@/lib/supabase/config';
+import { getSupabaseConfig } from '@/lib/supabase/config';
 
 beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
@@ -26,14 +26,5 @@ describe('getSupabaseConfig', () => {
     expect(getSupabaseConfig()).toBeNull();
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:54321');
     expect(getSupabaseConfig()?.url).toBe('http://127.0.0.1:54321');
-  });
-});
-
-describe('getSiteUrl', () => {
-  it('normalises to an origin and ignores invalid values', () => {
-    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://dev.example.com/some/path');
-    expect(getSiteUrl()).toBe('https://dev.example.com');
-    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'nope');
-    expect(getSiteUrl()).toBeNull();
   });
 });

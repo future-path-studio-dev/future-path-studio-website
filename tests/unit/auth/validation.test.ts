@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   messages,
-  readLogin,
   readRegister,
   validateEmail,
   validateForgot,
@@ -22,7 +21,7 @@ const validRegister = {
 
 describe('login form validation', () => {
   it('requires an email and a password', () => {
-    expect(validateLogin({ email: '', password: '', remember: false })).toEqual({
+    expect(validateLogin({ email: '', password: '' })).toEqual({
       email: messages.emailRequired,
       password: messages.passwordRequired,
     });
@@ -34,18 +33,13 @@ describe('login form validation', () => {
   });
 
   it('accepts valid credentials and trims surrounding spaces in the email', () => {
-    expect(validateLogin({ email: '  client@example.com ', password: 'x', remember: false })).toEqual({});
+    expect(validateLogin({ email: '  client@example.com ', password: 'x' })).toEqual({});
   });
 
   it('rejects over-long passwords', () => {
-    expect(validateLogin({ email: 'client@example.com', password: 'a'.repeat(129), remember: false })).toEqual({
+    expect(validateLogin({ email: 'client@example.com', password: 'a'.repeat(129) })).toEqual({
       password: messages.passwordTooLong,
     });
-  });
-
-  it('reads "remember" only when the checkbox is on', () => {
-    expect(readLogin(formData({ email: 'a@b.co', password: 'p', remember: 'on' })).remember).toBe(true);
-    expect(readLogin(formData({ email: 'a@b.co', password: 'p' })).remember).toBe(false);
   });
 });
 

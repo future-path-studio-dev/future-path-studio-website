@@ -24,17 +24,3 @@ export function getSupabaseConfig(): SupabaseConfig | null {
   }
   return { url, publishableKey };
 }
-
-// Optional absolute site URL used to build email links (confirmation and
-// password reset). When unset, Supabase falls back to the Site URL configured
-// in the dashboard. The request Host header is deliberately not used, because
-// it is client-controlled.
-export function getSiteUrl(): string | null {
-  const value = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (!value) return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}

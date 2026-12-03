@@ -69,7 +69,7 @@ export function useAuthForm<V extends Record<string, unknown>, F extends string 
   // The form keeps action={formAction} so it still works before hydration. With
   // JavaScript, submission is dispatched here instead: React's automatic reset
   // after an action submission would otherwise clear the DOM state of
-  // controlled checkboxes (Remember me, Terms) while their React state stays set.
+  // controlled checkboxes (Terms) while their React state stays set.
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextErrors = validate(values);

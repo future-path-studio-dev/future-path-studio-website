@@ -17,8 +17,14 @@ export type LoginResult = AuthResult<LoginField, "unconfirmed">;
 /** "confirmation_required": a confirmation email was sent. "success": account created without confirmation. */
 export type RegisterResult = AuthResult<RegisterField, "confirmation_required">;
 export type ForgotResult = AuthResult<ForgotField>;
-/** "expired": no valid recovery session (the reset link expired or was already used). */
-export type ResetResult = AuthResult<ResetField, "expired">;
+/**
+ * "expired": the reset link is invalid, expired or already used (or Supabase
+ * demanded reauthentication). "password_rejected": the link was valid and is now
+ * used up, but Supabase rejected the new password.
+ */
+export type ResetResult = AuthResult<ResetField, "expired" | "password_rejected">;
+/** Email confirmation succeeds by redirecting to /auth/confirmed. */
+export type ConfirmResult = { status: "idle" } | { status: "invalid_link" } | { status: "unavailable" } | { status: "error" };
 export type SignOutResult = { status: "idle" } | { status: "unavailable" } | { status: "error" };
 
 export const idleResult = { status: "idle" } as const;

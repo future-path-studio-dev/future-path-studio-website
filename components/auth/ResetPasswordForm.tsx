@@ -14,10 +14,11 @@ import { primaryButtonClass } from "./styles";
 import { useAuthForm } from "./useAuthForm";
 
 // Not in Figma. Reset Password follows the Forgot Password frame 136:236 and
-// reuses the Register password rules and messages.
-export default function ResetPasswordForm() {
+// reuses the Register password rules and messages. The emailed token travels in
+// a hidden field and is verified by the Server Action together with the change.
+export default function ResetPasswordForm({ tokenHash }: { tokenHash: string }) {
   const [result, formAction, pending] = useActionState<ResetResult, FormData>(resetPassword, idleResult);
-  const form = useAuthForm<ResetValues, ResetField, "expired">({
+  const form = useAuthForm<ResetValues, ResetField, "expired" | "password_rejected">({
     initial: { password: "", confirmPassword: "" },
     fields: resetFields,
     result,
@@ -38,6 +39,7 @@ export default function ResetPasswordForm() {
   }
 
   if (!pending && result.status === "expired") return <AuthLinkProblem kind="reset" />;
+  if (!pending && result.status === "password_rejected") return <AuthLinkProblem kind="passwordRejected" />;
 
   const status = pending
     ? "Updating password…"
@@ -72,6 +74,7 @@ export default function ResetPasswordForm() {
       ) : null}
 
       <form action={formAction} onSubmit={form.onSubmit} noValidate className="contents">
+        <input type="hidden" name="token_hash" value={tokenHash} />
         <AuthField id="reset-password" name="password" type="password" label="New password" placeholder="Create a password" autoComplete="new-password" describedBy="reset-password-hint" {...field("password")} />
         <p id="reset-password-hint" className="sr-only">
           Use at least 8 characters.

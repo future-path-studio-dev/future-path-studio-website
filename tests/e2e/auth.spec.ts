@@ -12,6 +12,8 @@ const supabaseConfigured =
   (existsSync('.env.local') && /^NEXT_PUBLIC_SUPABASE_URL=\S+/m.test(readFileSync('.env.local', 'utf8')));
 
 const notAvailable = 'Account access is not available yet.';
+// Well-formed but fake token hash. It is never valid against any Supabase project.
+const TOKEN = 'pkce_0123456789abcdef0123456789abcdef';
 
 test.describe('protected routes', () => {
   test('unauthenticated visitors are sent from /client to /login', async ({ page }) => {
@@ -42,6 +44,11 @@ test.describe('login', () => {
     await expect(page.getByText('Please enter your email address.')).toBeVisible();
     await expect(page.getByText('Please enter your password.')).toBeVisible();
     await expect(page.locator('#login-email')).toBeFocused();
+  });
+
+  test('does not show a "Remember me" option that has no effect', async ({ page }) => {
+    await expect(page.getByRole('checkbox', { name: 'Remember me' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Forgot password?' })).toBeVisible();
   });
 
   test('rejects an email without a top-level domain', async ({ page }) => {
@@ -105,25 +112,61 @@ test.describe('password reset', () => {
     await expect(page.getByText('Check your email')).toHaveCount(0);
   });
 
-  test('reset password without a recovery session explains the link has expired', async ({ page }) => {
+  // Signed-in sessions without a token are covered in tests/unit/auth/resetPassword.test.ts.
+  test('reset password without a link token shows no form', async ({ page }) => {
     await page.goto('/reset-password');
-    await expect(page.getByRole('heading', { name: 'Reset link expired' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Reset link required' })).toBeVisible();
+    await expect(page.locator('input[name="password"]')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Request a New Link' })).toHaveAttribute('href', '/forgot-password');
+  });
+
+  test('reset password rejects links of the wrong type', async ({ page }) => {
+    await page.goto(`/reset-password?token_hash=${TOKEN}&type=email`);
+    await expect(page.getByRole('heading', { name: 'Reset link required' })).toBeVisible();
+  });
+
+  test('opening a recovery link only shows the form; the token travels in a hidden field', async ({ page }) => {
+    const response = await page.goto(`/reset-password?token_hash=${TOKEN}&type=recovery`);
+    expect(response?.headers()['referrer-policy']).toBe('no-referrer');
+    await expect(page.getByRole('heading', { name: 'Reset password' })).toBeVisible();
+    await expect(page.locator('input[type="hidden"][name="token_hash"]')).toHaveValue(TOKEN);
+  });
+
+  test('reset password validates the new password before using the link', async ({ page }) => {
+    await page.goto(`/reset-password?token_hash=${TOKEN}&type=recovery`);
+    await page.locator('#reset-password').fill('short');
+    await page.locator('#reset-confirm-password').fill('different');
+    await page.getByRole('button', { name: 'Update Password' }).click();
+    await expect(page.getByText('Password must be at least 8 characters.')).toBeVisible();
+    await expect(page.getByText('Passwords do not match.')).toBeVisible();
   });
 });
 
 test.describe('email confirmation link', () => {
-  test('an invalid or expired link shows the link error page and signs nobody in', async ({ page }) => {
-    await page.goto('/auth/confirm?token_hash=invalid&type=signup');
-    await expect(page).toHaveURL(/\/auth\/error$/);
-    await expect(page.getByRole('heading', { name: 'Link invalid or expired' })).toBeVisible();
-    await page.goto('/client');
-    await expect(page).toHaveURL(/\/login$/);
+  test('opening the link does not use the token: it waits for the visitor to confirm', async ({ page }) => {
+    const response = await page.goto(`/auth/confirm?token_hash=${TOKEN}&type=email`);
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()['referrer-policy']).toBe('no-referrer');
+    await expect(page).toHaveURL(/\/auth\/confirm\?/);
+    await expect(page.getByRole('heading', { name: 'Confirm your email' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm Email' })).toBeVisible();
   });
 
-  test('ignores off-site redirect targets', async ({ request }) => {
-    const response = await request.get('/auth/confirm?token_hash=x&type=signup&next=https://evil.example', { maxRedirects: 0 });
-    expect(response.status()).toBe(307);
-    expect(response.headers().location).not.toContain('evil.example');
+  test('unsupported link types and malformed tokens are rejected', async ({ page }) => {
+    for (const query of [`token_hash=${TOKEN}&type=signup`, `token_hash=${TOKEN}&type=magiclink`, `token_hash=${TOKEN}&type=recovery`, 'token_hash=bad&type=email', '']) {
+      await page.goto(`/auth/confirm?${query}`);
+      await expect(page.getByRole('heading', { name: 'Link invalid or expired' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Confirm Email' })).toHaveCount(0);
+    }
+  });
+
+  test('confirming never signs the visitor in or reports success without Supabase', async ({ page }) => {
+    test.skip(supabaseConfigured, 'Supabase is configured locally');
+    await page.goto(`/auth/confirm?token_hash=${TOKEN}&type=email&next=https://evil.example`);
+    await page.getByRole('button', { name: 'Confirm Email' }).click();
+    await expect(page.getByText(notAvailable, { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/auth\/confirm\?/);
+    await page.goto('/client');
+    await expect(page).toHaveURL(/\/login$/);
   });
 });

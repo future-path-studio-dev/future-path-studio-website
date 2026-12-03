@@ -2,7 +2,8 @@
 
 import { redirect } from "next/navigation";
 import { getAuthProvider } from "./provider";
-import type { ForgotResult, LoginResult, RegisterResult, ResetResult, SignOutResult } from "./types";
+import { readTokenHash } from "./emailLinks";
+import type { ConfirmResult, ForgotResult, LoginResult, RegisterResult, ResetResult, SignOutResult } from "./types";
 import {
   messages,
   readForgot,
@@ -29,7 +30,7 @@ export async function signIn(_previous: LoginResult, formData: FormData): Promis
   if (!provider) return { status: "unavailable" };
 
   try {
-    const outcome = await provider.signIn({ email: values.email.trim(), password: values.password, remember: values.remember });
+    const outcome = await provider.signIn({ email: values.email.trim(), password: values.password });
     if (outcome === "success") return { status: "success" };
     if (outcome === "email_not_confirmed") return { status: "unconfirmed" };
     return { status: "rejected" };
@@ -87,29 +88,55 @@ export async function requestPasswordReset(_previous: ForgotResult, formData: Fo
   }
 }
 
+// Step 2 of the emailed confirmation link: runs only when the visitor presses
+// "Confirm email", so mail scanners that merely open the link cannot use the
+// one-time token. The visitor is not signed in afterwards.
+export async function confirmEmail(_previous: ConfirmResult, formData: FormData): Promise<ConfirmResult> {
+  const tokenHash = readTokenHash(formData);
+  if (!tokenHash) return { status: "invalid_link" };
+
+  const provider = await getAuthProvider();
+  if (!provider) return { status: "unavailable" };
+
+  let outcome;
+  try {
+    outcome = await provider.confirmEmail({ tokenHash });
+  } catch (error) {
+    console.error("Email confirmation failed", error instanceof Error ? error.name : "unknown");
+    return { status: "error" };
+  }
+  if (outcome === "invalid_link") return { status: "invalid_link" };
+  // redirect() throws, so it must stay outside the try/catch.
+  redirect("/auth/confirmed");
+}
+
+// Sets a new password from an emailed recovery link. The link's token is
+// verified in this same request, so being signed in is never enough to change
+// a password, and no recovery session is kept between page load and submit.
 export async function resetPassword(_previous: ResetResult, formData: FormData): Promise<ResetResult> {
   const values = readReset(formData);
   const errors = validateReset(values);
   if (Object.keys(errors).length > 0) return { status: "invalid", errors };
 
+  const tokenHash = readTokenHash(formData);
+  if (!tokenHash) return { status: "expired" };
+
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
 
   try {
-    // The provider verifies the recovery session on the server before updating.
-    const outcome = await provider.updatePassword({ password: values.password });
+    const outcome = await provider.resetPassword({ tokenHash, password: values.password });
     switch (outcome) {
       case "success":
         return { status: "success" };
-      case "no_session":
+      case "password_rejected":
+        return { status: "password_rejected" };
+      case "invalid_link":
+      case "reauthentication_needed":
         return { status: "expired" };
-      case "weak_password":
-        return { status: "invalid", errors: { password: messages.passwordWeak } };
-      case "same_password":
-        return { status: "invalid", errors: { password: messages.passwordSame } };
     }
   } catch (error) {
-    console.error("Password update failed", error);
+    console.error("Password reset failed", error instanceof Error ? error.name : "unknown");
     return { status: "error" };
   }
 }

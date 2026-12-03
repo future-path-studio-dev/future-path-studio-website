@@ -1,28 +1,30 @@
 import "server-only";
 
 import type { AuthError, SupabaseClient } from "@supabase/supabase-js";
-import { getSiteUrl } from "@/lib/supabase/config";
+import { CONFIRM_LINK_TYPE, RECOVERY_LINK_TYPE } from "./emailLinks";
 import type { AuthProvider } from "./provider";
 
 // Supabase Auth implementation of AuthProvider. Expected outcomes (wrong
-// password, unconfirmed email, weak password) are returned; anything else is
-// thrown so the Server Action reports a generic error and logs the details.
+// password, unconfirmed email, invalid link, weak password) are returned;
+// anything else is thrown so the Server Action reports a generic error.
+//
+// Email links are verified with an isolated client (no cookies). Email links in
+// the Supabase templates are built from {{ .SiteURL }}, so no redirect URL is
+// sent from here: a redirect URL supplied by anyone calling the Auth API directly
+// cannot change where the emailed link points. See docs/AUTH_INTEGRATION.md.
 
 function hasCode(error: AuthError, ...codes: string[]): boolean {
   return typeof error.code === "string" && codes.includes(error.code);
 }
 
-/** Absolute link to the confirmation route, or undefined to use the dashboard Site URL. */
-function confirmUrl(next: string): string | undefined {
-  const site = getSiteUrl();
-  return site ? `${site}/auth/confirm?next=${encodeURIComponent(next)}` : undefined;
+/** Supabase answers an invalid, expired or used token with a 4xx status. */
+function isLinkRejection(error: AuthError): boolean {
+  return typeof error.status === "number" && error.status >= 400 && error.status < 500;
 }
 
-export function createSupabaseAuthProvider(supabase: SupabaseClient): AuthProvider {
+export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedClient: () => SupabaseClient): AuthProvider {
   return {
     async signIn({ email, password }) {
-      // "remember" is accepted by the interface but not applied yet: Supabase
-      // session cookies are persistent. See docs/AUTH_INTEGRATION.md.
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
         if (hasCode(error, "invalid_credentials") || (error.status === 400 && /invalid login credentials/i.test(error.message))) {
@@ -44,12 +46,9 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient): AuthProvid
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
-        options: {
-          // user_metadata is editable by the user: use it for display names
-          // only, never for roles or permissions.
-          data: { first_name: firstName, last_name: lastName },
-          emailRedirectTo: confirmUrl("/client"),
-        },
+        // user_metadata is editable by the user: use it for display names
+        // only, never for roles or permissions.
+        options: { data: { first_name: firstName, last_name: lastName } },
       });
       if (error) {
         if (hasCode(error, "user_already_exists", "email_exists")) return "email_in_use";
@@ -68,27 +67,51 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient): AuthProvid
     },
 
     async requestPasswordReset({ email }) {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: confirmUrl("/reset-password") });
+      const { error } = await supabase.auth.resetPasswordForEmail(email);
       if (error) throw error;
     },
 
-    async updatePassword({ password }) {
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      if (userError || !userData.user) return "no_session";
-
-      const { error } = await supabase.auth.updateUser({ password });
+    async confirmEmail({ tokenHash }) {
+      const client = isolatedClient();
+      const { data, error } = await client.auth.verifyOtp({ type: CONFIRM_LINK_TYPE, token_hash: tokenHash });
       if (error) {
-        if (hasCode(error, "same_password")) return "same_password";
-        if (hasCode(error, "weak_password")) return "weak_password";
-        if (hasCode(error, "session_not_found", "session_expired", "refresh_token_not_found")) return "no_session";
+        if (isLinkRejection(error)) return "invalid_link";
+        throw error;
+      }
+      // Verification confirms the address and returns a session. Revoke it at
+      // once: the visitor signs in with their own password, so a confirmation
+      // link sent by someone else cannot sign them into that person's account.
+      if (data.session) {
+        const { error: signOutError } = await client.auth.signOut({ scope: "local" });
+        if (signOutError) console.error("Revoking the confirmation session failed", signOutError.code ?? signOutError.status);
+      }
+      return "confirmed";
+    },
+
+    async resetPassword({ tokenHash, password }) {
+      const client = isolatedClient();
+      const { data, error } = await client.auth.verifyOtp({ type: RECOVERY_LINK_TYPE, token_hash: tokenHash });
+      if (error || !data.session) {
+        if (!error || isLinkRejection(error)) return "invalid_link";
         throw error;
       }
 
-      // Revoke every session (including any an attacker may hold) so the user
-      // signs in again with the new password.
-      const { error: signOutError } = await supabase.auth.signOut({ scope: "global" });
-      if (signOutError) console.error("Sign-out after password update failed", signOutError);
-      return "success";
+      let changed = false;
+      try {
+        const { error: updateError } = await client.auth.updateUser({ password });
+        if (updateError) {
+          if (hasCode(updateError, "weak_password", "same_password")) return "password_rejected";
+          if (hasCode(updateError, "reauthentication_needed", "reauthentication_not_valid")) return "reauthentication_needed";
+          throw updateError;
+        }
+        changed = true;
+        return "success";
+      } finally {
+        // After a change, revoke every session for the account (including any
+        // an attacker may hold). Otherwise revoke just this recovery session.
+        const { error: signOutError } = await client.auth.signOut({ scope: changed ? "global" : "local" });
+        if (signOutError) console.error("Ending sessions after password reset failed", signOutError.code ?? signOutError.status);
+      }
     },
 
     async signOut() {

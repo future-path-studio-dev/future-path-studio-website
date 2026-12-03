@@ -6,7 +6,6 @@ import { signIn } from "@/features/auth/authService";
 import { unconfirmedMessage, unavailableMessage } from "@/features/auth/content";
 import { idleResult, type LoginResult } from "@/features/auth/types";
 import { loginFields, validateLogin, validateLoginField, type LoginField, type LoginValues } from "@/features/auth/validation";
-import AuthCheckbox from "./AuthCheckbox";
 import AuthField from "./AuthField";
 import AuthNotice from "./AuthNotice";
 import AuthSuccess from "./AuthSuccess";
@@ -17,7 +16,7 @@ import { useAuthForm } from "./useAuthForm";
 export default function LoginForm() {
   const [result, formAction, pending] = useActionState<LoginResult, FormData>(signIn, idleResult);
   const form = useAuthForm<LoginValues, LoginField, "unconfirmed">({
-    initial: { email: "", password: "", remember: false },
+    initial: { email: "", password: "" },
     fields: loginFields,
     result,
     action: formAction,
@@ -105,14 +104,11 @@ export default function LoginForm() {
           inputRef={form.register("password")}
         />
 
-        <div className="flex min-h-7 w-full flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <AuthCheckbox
-            id="login-remember"
-            name="remember"
-            label="Remember me"
-            checked={form.values.remember}
-            onChange={(event) => form.setValue("remember", event.target.checked)}
-          />
+        {/* The Figma Login card also has "Remember me" in this row. It is hidden until
+            it can control the session lifetime; Supabase sessions are currently
+            persistent either way, so showing it would mislead people on shared
+            devices. The link stays right-aligned in the same 28px row. */}
+        <div className="flex min-h-7 w-full items-center justify-end">
           <Link href="/forgot-password" className="text-sm/[22px] font-semibold text-brand-secondary hover:underline">
             Forgot password?
           </Link>

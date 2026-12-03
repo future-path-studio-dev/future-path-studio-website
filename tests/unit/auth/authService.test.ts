@@ -1,13 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, RedirectSignal, unconfirmedUser, type FakeSupabase } from '../support/fakeSupabase';
 
-// The Server Actions run against the real Supabase provider with a fake
-// Supabase client in place of the network. `client.current = null` simulates
-// missing Supabase configuration.
-const client: { current: FakeSupabase | null } = { current: null };
+// The Server Actions run against the real Supabase provider with fake Supabase
+// clients in place of the network. `cookieClient` is the per-request client
+// bound to the browser's cookies; `isolatedClient` is the cookie-less client
+// used for email links. `cookieClient.current = null` simulates missing config.
+const cookieClient: { current: FakeSupabase | null } = { current: null };
+const isolatedClient: { current: FakeSupabase | null } = { current: null };
 
 vi.mock('@/lib/supabase/server', () => ({
-  createSupabaseServerClient: async () => client.current,
+  createSupabaseServerClient: async () => cookieClient.current,
+  createIsolatedSupabaseClient: () => isolatedClient.current,
 }));
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => {
@@ -15,10 +18,11 @@ vi.mock('next/navigation', () => ({
   },
 }));
 
-const { register, requestPasswordReset, resetPassword, signIn, signOut } = await import('@/features/auth/authService');
+const { confirmEmail, register, requestPasswordReset, resetPassword, signIn, signOut } = await import('@/features/auth/authService');
 const { messages } = await import('@/features/auth/validation');
 
 const idle = { status: 'idle' } as const;
+const TOKEN = 'pkce_0123456789abcdef0123456789abcdef';
 const login = (email = 'client@example.com', password = 'CorrectHorse1') => formData({ email, password });
 const registration = (overrides: Record<string, string> = {}) =>
   formData({
@@ -30,26 +34,30 @@ const registration = (overrides: Record<string, string> = {}) =>
     terms: 'on',
     ...overrides,
   });
-const reset = (password = 'NewPassword1', confirmPassword = password) => formData({ password, confirmPassword });
 
 let supabase: FakeSupabase;
 
 beforeEach(() => {
   supabase = fakeSupabase();
-  client.current = supabase;
+  cookieClient.current = supabase;
+  isolatedClient.current = fakeSupabase();
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 describe('missing Supabase configuration', () => {
   beforeEach(() => {
-    client.current = null;
+    cookieClient.current = null;
+    isolatedClient.current = null;
   });
 
   it('reports "unavailable" for every valid submission and never fakes success', async () => {
     expect(await signIn(idle, login())).toEqual({ status: 'unavailable' });
     expect(await register(idle, registration())).toEqual({ status: 'unavailable' });
     expect(await requestPasswordReset(idle, formData({ email: 'client@example.com' }))).toEqual({ status: 'unavailable' });
-    expect(await resetPassword(idle, reset())).toEqual({ status: 'unavailable' });
+    expect(await confirmEmail(idle, formData({ token_hash: TOKEN }))).toEqual({ status: 'unavailable' });
+    expect(await resetPassword(idle, formData({ token_hash: TOKEN, password: 'NewPassword1', confirmPassword: 'NewPassword1' }))).toEqual({
+      status: 'unavailable',
+    });
     expect(await signOut()).toEqual({ status: 'unavailable' });
   });
 
@@ -116,16 +124,12 @@ describe('register', () => {
     expect(supabase.auth.signUp).not.toHaveBeenCalled();
   });
 
-  it('asks the user to confirm their email when Supabase requires confirmation', async () => {
-    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'http://localhost:3000');
+  it('asks the user to confirm their email and sends no redirect URL (links come from the Site URL)', async () => {
     expect(await register(idle, registration())).toEqual({ status: 'confirmation_required' });
     expect(supabase.auth.signUp).toHaveBeenCalledWith({
       email: 'alex@example.com',
       password: 'CorrectHorse1',
-      options: {
-        data: { first_name: 'Alex', last_name: 'Taylor' },
-        emailRedirectTo: 'http://localhost:3000/auth/confirm?next=%2Fclient',
-      },
+      options: { data: { first_name: 'Alex', last_name: 'Taylor' } },
     });
   });
 
@@ -149,12 +153,6 @@ describe('register', () => {
     supabase.auth.signUp.mockResolvedValueOnce({ data: { user: { ...unconfirmedUser, identities: [] }, session: null }, error: authError('weak_password', 422) });
     expect(await register(idle, registration())).toEqual({ status: 'invalid', errors: { password: messages.passwordWeak } });
   });
-
-  it('omits the redirect when no site URL is configured, so Supabase uses its dashboard Site URL', async () => {
-    vi.stubEnv('NEXT_PUBLIC_SITE_URL', '');
-    await register(idle, registration());
-    expect(supabase.auth.signUp.mock.calls[0][0]).toMatchObject({ options: { emailRedirectTo: undefined } });
-  });
 });
 
 describe('requestPasswordReset', () => {
@@ -163,41 +161,14 @@ describe('requestPasswordReset', () => {
     expect(supabase.auth.resetPasswordForEmail).not.toHaveBeenCalled();
   });
 
-  it('sends a reset link that returns to /reset-password', async () => {
-    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://dev.example.com/');
+  it('requests a reset link without a redirect URL (the email template uses the Site URL)', async () => {
     expect(await requestPasswordReset(idle, formData({ email: ' client@example.com ' }))).toEqual({ status: 'success' });
-    expect(supabase.auth.resetPasswordForEmail).toHaveBeenCalledWith('client@example.com', {
-      redirectTo: 'https://dev.example.com/auth/confirm?next=%2Freset-password',
-    });
+    expect(supabase.auth.resetPasswordForEmail).toHaveBeenCalledWith('client@example.com');
   });
 
   it('reports a failed request (for example the email rate limit) as an error', async () => {
     supabase.auth.resetPasswordForEmail.mockResolvedValueOnce({ data: {}, error: authError('over_email_send_rate_limit', 429) });
     expect(await requestPasswordReset(idle, formData({ email: 'client@example.com' }))).toEqual({ status: 'error' });
-  });
-});
-
-describe('resetPassword', () => {
-  it('validates the new password', async () => {
-    expect(await resetPassword(idle, reset('short'))).toEqual({ status: 'invalid', errors: { password: messages.passwordTooShort } });
-    expect(supabase.auth.updateUser).not.toHaveBeenCalled();
-  });
-
-  it('reports an expired or missing recovery session as "expired"', async () => {
-    supabase.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: authError('session_not_found', 403) });
-    expect(await resetPassword(idle, reset())).toEqual({ status: 'expired' });
-    expect(supabase.auth.updateUser).not.toHaveBeenCalled();
-  });
-
-  it('updates the password and signs out every session', async () => {
-    expect(await resetPassword(idle, reset())).toEqual({ status: 'success' });
-    expect(supabase.auth.updateUser).toHaveBeenCalledWith({ password: 'NewPassword1' });
-    expect(supabase.auth.signOut).toHaveBeenCalledWith({ scope: 'global' });
-  });
-
-  it('rejects reusing the current password', async () => {
-    supabase.auth.updateUser.mockResolvedValueOnce({ data: { user: unconfirmedUser as never }, error: authError('same_password', 422) });
-    expect(await resetPassword(idle, reset())).toEqual({ status: 'invalid', errors: { password: messages.passwordSame } });
   });
 });
 

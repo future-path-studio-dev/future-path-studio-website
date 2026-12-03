@@ -10,8 +10,14 @@ import { updateSession } from "@/lib/supabase/proxy";
 // marketing pages stay fast. Server Actions are POSTs to the page that uses
 // them, so the auth pages are included to cover the auth Server Actions.
 // There can only be one proxy.ts; extend this matcher rather than adding another.
+// Pages whose URL carries a one-time email token. The token must never leak to
+// another site through the Referer header (the pages also set a referrer meta tag).
+const TOKEN_PAGES = new Set(["/auth/confirm", "/reset-password"]);
+
 export async function proxy(request: NextRequest) {
-  return updateSession(request);
+  const response = await updateSession(request);
+  if (TOKEN_PAGES.has(request.nextUrl.pathname)) response.headers.set("Referrer-Policy", "no-referrer");
+  return response;
 }
 
 export const config = {

@@ -28,6 +28,7 @@ vi.mock('@supabase/ssr', () => ({
 }));
 
 const { isProtectedPath, updateSession } = await import('@/lib/supabase/proxy');
+const { proxy } = await import('@/proxy');
 
 const request = (path: string) => new NextRequest(new URL(path, 'http://localhost:3000'));
 
@@ -105,5 +106,13 @@ describe('updateSession', () => {
   it('fails closed when session verification throws', async () => {
     supabase.auth.getClaims.mockRejectedValueOnce(new Error('JWKS fetch failed'));
     expect(isRedirectToLogin(await updateSession(request('/client')))).toBe(true);
+  });
+});
+
+describe('proxy', () => {
+  it('stops token-bearing pages from leaking their URL through the Referer header', async () => {
+    expect((await proxy(request('/auth/confirm?token_hash=abc&type=email'))).headers.get('referrer-policy')).toBe('no-referrer');
+    expect((await proxy(request('/reset-password?token_hash=abc&type=recovery'))).headers.get('referrer-policy')).toBe('no-referrer');
+    expect((await proxy(request('/login'))).headers.get('referrer-policy')).toBeNull();
   });
 });

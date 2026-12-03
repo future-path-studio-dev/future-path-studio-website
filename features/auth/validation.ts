@@ -25,10 +25,9 @@ export const messages = {
   nameTooLong: `Please use ${NAME_MAX_LENGTH} characters or fewer.`,
   // Returned by the server when Supabase rejects a password.
   passwordWeak: "Please choose a stronger password.",
-  passwordSame: "Please choose a password you have not used before.",
 } as const;
 
-export type LoginValues = { email: string; password: string; remember: boolean };
+export type LoginValues = { email: string; password: string };
 export type RegisterValues = {
   firstName: string;
   lastName: string;
@@ -146,7 +145,7 @@ const text = (formData: FormData, key: string) => {
 };
 
 export function readLogin(formData: FormData): LoginValues {
-  return { email: text(formData, "email"), password: text(formData, "password"), remember: formData.get("remember") === "on" };
+  return { email: text(formData, "email"), password: text(formData, "password") };
 }
 
 export function readRegister(formData: FormData): RegisterValues {
