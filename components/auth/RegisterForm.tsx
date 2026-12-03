@@ -25,7 +25,7 @@ import { useAuthForm } from "./useAuthForm";
 // box is ticked.
 export default function RegisterForm() {
   const [result, formAction, pending] = useActionState<RegisterResult, FormData>(register, idleResult);
-  const form = useAuthForm<RegisterValues, RegisterField>({
+  const form = useAuthForm<RegisterValues, RegisterField, "confirmation_required">({
     initial: { firstName: "", lastName: "", email: "", password: "", confirmPassword: "", terms: false },
     fields: registerFields,
     result,
@@ -34,6 +34,19 @@ export default function RegisterForm() {
     validateField: validateRegisterField,
     dependents: { password: ["confirmPassword"] },
   });
+
+  // Not in Figma: email confirmation is required before the first sign-in.
+  // The same message is shown when the address is already registered, so the
+  // form does not reveal which emails have accounts.
+  if (!pending && result.status === "confirmation_required") {
+    return (
+      <AuthSuccess
+        heading="Check your email"
+        body="We've sent a confirmation link to your email address. Open it to activate your account, then log in. If it doesn't arrive within a few minutes, check your spam folder."
+        action={{ label: "Continue to Login", href: "/login" }}
+      />
+    );
+  }
 
   if (!pending && result.status === "success") {
     return (

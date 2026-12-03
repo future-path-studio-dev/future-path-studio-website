@@ -1,0 +1,49 @@
+import "server-only";
+
+import { redirect } from "next/navigation";
+import { cache } from "react";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { resolveRole, type Role } from "./roles";
+
+// Data Access Layer for authentication. Every protected page, Server Action
+// and data function must call requireUser() or requireAdmin() itself; the
+// proxy redirect is only an optimisation and layouts are not a security boundary.
+
+export type CurrentUser = { id: string; email: string | null; role: Role };
+
+/**
+ * The verified, email-confirmed user for this request, or null.
+ *
+ * Uses auth.getUser(), which validates the session with the Supabase Auth
+ * server on every call, so revoked, expired or deleted sessions are rejected.
+ * Accounts awaiting email confirmation are never treated as signed in.
+ * Memoised per request with React cache().
+ */
+export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return null;
+
+  try {
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) return null;
+    if (!data.user.email_confirmed_at) return null;
+    return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole() };
+  } catch (error) {
+    console.error("Session verification failed", error);
+    return null;
+  }
+});
+
+/** Returns the signed-in user or redirects to /login. */
+export async function requireUser(): Promise<CurrentUser> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  return user;
+}
+
+/** Returns the signed-in admin; redirects guests to /login and clients to /client. */
+export async function requireAdmin(): Promise<CurrentUser> {
+  const user = await requireUser();
+  if (user.role !== "admin") redirect("/client");
+  return user;
+}
