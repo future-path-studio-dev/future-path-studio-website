@@ -13,12 +13,14 @@
 --
 -- Frontend contract for contact enquiries:
 -- first_name (1-100), last_name (1-100), email (1-254),
--- subject (1-150), message (1-5000), source='contact_page'.
+-- subject (1-150), message (1-5000), source='contact-page' from frontend; database normalises it to 'contact_page'.
 --
 -- Resource enquiry contract:
--- authenticated user, source='resource', and resource_id resolved by the
--- backend from the submitted slug. A database trigger derives the user's
--- name/email from their profile/Auth account and sets user_id from auth.uid().
+-- authenticated user, source='resource', resource_id resolved by the backend
+-- from the submitted slug, and a non-empty message (1-5000 chars). The database
+-- derives subject from the resource title if omitted, and derives identity/user_id
+-- from the verified Auth session. The backend must send resource_id, message,
+-- and may send subject; never accept user_id/name/email from client input.
 
 BEGIN;
 
@@ -63,7 +65,7 @@ CREATE TABLE IF NOT EXISTS public.resources (
 CREATE TABLE IF NOT EXISTS public.enquiries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-    resource_id UUID REFERENCES public.resources(id) ON DELETE SET NULL,
+    resource_id UUID REFERENCES public.resources(id) ON DELETE RESTRICT,
     resource_slug TEXT CHECK (resource_slug IS NULL OR char_length(resource_slug) <= 200),
     source TEXT NOT NULL DEFAULT 'contact_page'
         CHECK (source IN ('contact_page', 'resource')),
@@ -204,7 +206,13 @@ DECLARE
     v_last_name TEXT;
     v_email TEXT;
     v_resource_slug TEXT;
+    v_resource_title TEXT;
 BEGIN
+    -- Frontend currently uses 'contact-page'; store the canonical DB value.
+    IF NEW.source = 'contact-page' THEN
+        NEW.source := 'contact_page';
+    END IF;
+
     IF NEW.source = 'resource' THEN
         v_user_id := auth.uid();
 
@@ -225,14 +233,23 @@ BEGIN
             RAISE EXCEPTION 'A valid email address is required on the account';
         END IF;
 
-        SELECT r.slug
-        INTO v_resource_slug
+        SELECT r.slug, r.title
+        INTO v_resource_slug, v_resource_title
         FROM public.resources AS r
         WHERE r.id = NEW.resource_id
           AND r.is_published = TRUE;
 
         IF v_resource_slug IS NULL THEN
             RAISE EXCEPTION 'The selected resource does not exist or is not published';
+        END IF;
+
+        -- Subject is derived from the resource title if the UI does not ask for it.
+        IF NEW.subject IS NULL OR pg_catalog.char_length(pg_catalog.btrim(NEW.subject)) = 0 THEN
+            NEW.subject := 'Resource enquiry: ' || v_resource_title;
+        END IF;
+
+        IF NEW.message IS NULL OR pg_catalog.char_length(pg_catalog.btrim(NEW.message)) = 0 THEN
+            RAISE EXCEPTION 'A message is required for a resource enquiry';
         END IF;
 
         NEW.user_id := v_user_id;
@@ -253,7 +270,40 @@ FOR EACH ROW
 EXECUTE FUNCTION public.prepare_resource_enquiry();
 
 -- ---------------------------------------------------------------------------
--- 6. Trusted admin check
+-- 6. Force safe initial statuses on all public submissions
+-- BEFORE INSERT triggers overwrite any status supplied by a client. Admins
+-- may change status later through the authenticated admin-only UPDATE policy.
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.set_initial_request_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'enquiries' THEN
+        NEW.status := 'new';
+    ELSIF TG_TABLE_NAME = 'consultation_requests' THEN
+        NEW.status := 'pending';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS enquiries_set_initial_status ON public.enquiries;
+CREATE TRIGGER enquiries_set_initial_status
+BEFORE INSERT ON public.enquiries
+FOR EACH ROW
+EXECUTE FUNCTION public.set_initial_request_status();
+
+DROP TRIGGER IF EXISTS consultations_set_initial_status ON public.consultation_requests;
+CREATE TRIGGER consultations_set_initial_status
+BEFORE INSERT ON public.consultation_requests
+FOR EACH ROW
+EXECUTE FUNCTION public.set_initial_request_status();
+
+-- ---------------------------------------------------------------------------
+-- 7. Trusted admin check
 -- SECURITY DEFINER avoids recursive RLS evaluation when policies inspect
 -- profiles. The function has a fixed empty search_path and schema-qualified
 -- object references.
@@ -278,7 +328,7 @@ REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
 -- ---------------------------------------------------------------------------
--- 7. Enable RLS on every exposed table
+-- 8. Enable RLS on every exposed table
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -289,7 +339,7 @@ ALTER TABLE public.consultation_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.saved_resources ENABLE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------------
--- 8. Remove default broad table privileges and grant only required actions
+-- 9. Remove default broad table privileges and grant only required actions
 -- ---------------------------------------------------------------------------
 
 REVOKE ALL ON TABLE
@@ -316,7 +366,7 @@ GRANT SELECT, INSERT, DELETE ON public.saved_resources TO authenticated;
 GRANT INSERT, UPDATE, DELETE ON public.services, public.resources TO authenticated;
 
 -- ---------------------------------------------------------------------------
--- 9. RLS policies
+-- 10. RLS policies
 -- ---------------------------------------------------------------------------
 
 -- Profiles: users see/update their own profile; admins can read all profiles.
@@ -332,10 +382,17 @@ USING (id = (SELECT auth.uid()))
 WITH CHECK (id = (SELECT auth.uid()));
 -- No client UPDATE grant exists for role or email.
 
--- Services: public users see published services; admins can see all/manage them.
+-- Services: anonymous users see published rows only. Authenticated users
+-- see published rows; admins can also see unpublished rows.
 DROP POLICY IF EXISTS services_read_published_or_admin ON public.services;
-CREATE POLICY services_read_published_or_admin
-ON public.services FOR SELECT TO anon, authenticated
+DROP POLICY IF EXISTS services_public_read_published ON public.services;
+DROP POLICY IF EXISTS services_authenticated_read_published_or_admin ON public.services;
+CREATE POLICY services_public_read_published
+ON public.services FOR SELECT TO anon
+USING (is_published = TRUE);
+
+CREATE POLICY services_authenticated_read_published_or_admin
+ON public.services FOR SELECT TO authenticated
 USING (is_published = TRUE OR (SELECT public.is_admin()));
 
 DROP POLICY IF EXISTS services_admin_insert ON public.services;
@@ -354,10 +411,17 @@ CREATE POLICY services_admin_delete
 ON public.services FOR DELETE TO authenticated
 USING ((SELECT public.is_admin()));
 
--- Resources: public users see published resources; admins can see all/manage them.
+-- Resources: anonymous users see published rows only. Authenticated users
+-- see published rows; admins can also see unpublished rows.
 DROP POLICY IF EXISTS resources_read_published_or_admin ON public.resources;
-CREATE POLICY resources_read_published_or_admin
-ON public.resources FOR SELECT TO anon, authenticated
+DROP POLICY IF EXISTS resources_read_public_published ON public.resources;
+DROP POLICY IF EXISTS resources_read_authenticated_published_or_admin ON public.resources;
+CREATE POLICY resources_read_public_published
+ON public.resources FOR SELECT TO anon
+USING (is_published = TRUE);
+
+CREATE POLICY resources_read_authenticated_published_or_admin
+ON public.resources FOR SELECT TO authenticated
 USING (is_published = TRUE OR (SELECT public.is_admin()));
 
 DROP POLICY IF EXISTS resources_admin_insert ON public.resources;
@@ -456,7 +520,7 @@ USING (user_id = (SELECT auth.uid()));
 COMMIT;
 
 -- ---------------------------------------------------------------------------
--- 10. Post-migration verification checklist (run separately after applying)
+-- 11. Post-migration verification checklist (run separately after applying)
 -- ---------------------------------------------------------------------------
 -- A. Confirm RLS is enabled:
 -- SELECT schemaname, tablename, rowsecurity
@@ -478,9 +542,15 @@ COMMIT;
 --    - client cannot change own role to admin;
 --    - client can save/delete only own resources;
 --    - admin can manage services/resources and update enquiry/request status.
+--    - anon SELECT policies do not invoke is_admin(); authenticated SELECT does.
+--    - client-supplied status is overwritten to new/pending on insert.
+--    - frontend source='contact-page' is normalised to 'contact_page'.
+--    - linked resources cannot be deleted (ON DELETE RESTRICT); unpublish/archive instead.
 --
 -- D. Test a new Auth registration to confirm the profile trigger creates a
 --    client profile. Test invalid/overlength enquiry values are rejected.
 --
--- E. This script has not been executed against a database. Verify it on a
+-- E. Resource enquiry payload contract: { source: 'resource', resource_id,
+--    message, subject? }. The backend resolves resource_id from slug.
+-- F. This script has not been executed against a database. Verify it on a
 --    clean local/development database before requesting approval.
