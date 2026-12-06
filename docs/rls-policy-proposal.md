@@ -1,106 +1,278 @@
-# Future Path Studio — RLS Policy Proposal (Updated 4 December 2026)
+# Future Path Studio — Database, RLS and Access Rules
 
-## Purpose
+Describes `supabase/migrations/20261127000000_initial_schema.sql` as corrected on `fix/w5-database-rls-corrections` (based on PR #17 by Prokash). Everything below matches the SQL in that file and has been checked by the automated tests in `supabase/verification/`.
 
-This document describes the row-level security (RLS), grants, triggers and frontend submission contract implemented by `20261204_initial_schema_REVIEW_FIXES.sql`. Apply the migration only to a clean **development** database after team review. Do not apply it to production.
+**Status:** tested on disposable local PostgreSQL 17.12 and 15.20 databases that imitate Supabase. **Not yet applied to any Supabase project.** Apply only to `future-path-studio-dev`, after review. Never to production.
 
-## Tables covered
+## 1. Tables and relationships
 
-RLS is enabled on all six public tables:
+```
+auth.users (managed by Supabase Auth)
+ ├─ 1:1  profiles.id                    ON DELETE CASCADE   (profile goes with the account)
+ ├─ 1:n  enquiries.user_id              ON DELETE SET NULL  (enquiry history is kept)
+ ├─ 1:n  consultation_requests.user_id  ON DELETE SET NULL  (history is kept)
+ └─ 1:n  saved_resources.user_id        ON DELETE CASCADE
 
-- `profiles`
-- `services`
-- `resources`
-- `enquiries`
-- `consultation_requests`
-- `saved_resources`
+resources
+ ├─ 1:n  enquiries.resource_id          ON DELETE SET NULL  (slug and title copies are kept)
+ └─ 1:n  saved_resources.resource_id    ON DELETE CASCADE
 
-## Access policy summary
+services
+ └─ 1:n  consultation_requests.service_id  ON DELETE SET NULL
+```
 
-| Table | Anonymous visitor | Authenticated client | Admin |
+RLS is enabled on all six tables: `profiles`, `services`, `resources`, `enquiries`, `consultation_requests` and `saved_resources`.
+
+## 2. Roles and access
+
+| Role | Who | How it is decided |
+|---|---|---|
+| Visitor | Requests with the publishable key and no session (`anon`) | — |
+| Client | Any signed-in user (`authenticated`) | default for every new account |
+| Admin | Signed-in user whose `profiles.role = 'admin'` | checked by `public.is_admin()` on every request; never taken from the JWT or user metadata |
+| Trusted | `service_role` key, SQL editor, migrations | bypasses RLS; never used by the website |
+
+| Table | Visitor | Client | Admin |
 |---|---|---|---|
-| `profiles` | No access | Read/update own permitted profile fields | Read all profiles |
-| `services` | Read published rows only | Read published rows only | Read all; insert, update and delete |
-| `resources` | Read published rows only | Read published rows only | Read all; insert, update and delete |
-| `enquiries` | Insert contact-page enquiry only; no read | Insert contact-page or own resource enquiry; read own rows | Read all and update status |
-| `consultation_requests` | Insert request only; no read | Insert request; read own rows | Read all and update status |
-| `saved_resources` | No access | Select/insert/delete own rows only | No separate admin access is granted by this policy |
+| `profiles` | none | read own; update own `first_name`, `last_name`, `organisation` | read all; cannot change roles |
+| `services` | read published | read published | read all; create, update, delete |
+| `resources` | read published | read published | read all; create, update, delete |
+| `enquiries` | submit contact enquiry | submit contact or resource enquiry; read own | read all; update `status` only |
+| `consultation_requests` | submit (published services only) | submit; read own | read all; update `status` only |
+| `saved_resources` | none | save published resources; read and remove own | none (by design) |
 
-### Public SELECT policy separation
+Nobody can delete enquiries or consultation requests through the API, and nobody can rewrite what was submitted. History is changed only by trusted SQL.
 
-`services` and `resources` use separate SELECT policies:
+### Three layers
 
-- Role `anon`: `is_published = TRUE` only. The anonymous policy does not call `is_admin()`.
-- Role `authenticated`: published rows, or all rows when `public.is_admin()` returns true.
+1. **Grants:** which tables and columns a role may touch at all.
+   - Clients can insert only the columns a visitor fills in.
+   - `id`, `user_id`, `status`, `created_at` and `resource_title` cannot be supplied; trying returns `42501 permission denied`.
+   - Profile `id`, `email` and `role` cannot be updated.
+2. **Triggers:** values a client must never choose are set by the database.
+   - The owner (`user_id`), the initial status and `created_at`.
+   - Identity and resource details on resource enquiries.
+   - These also protect the data if a later migration widens a grant by mistake; tested.
+3. **RLS policies:** which rows each user may see or change.
 
-The `is_admin()` function is `SECURITY DEFINER`, uses an empty `search_path`, and is executable by `authenticated` only. This avoids requiring anonymous users to execute an admin-check function.
+### Points worth knowing
 
-## Profile creation and role protection
+- **Visitors never run `is_admin()`.** The visitor SELECT policies on `services` and `resources` are separate policies (`TO anon`) with no call to `is_admin()`, and `anon` has no EXECUTE on any public function.
+- **Supabase default privileges.** Supabase automatically grants ALL on new tables and EXECUTE on new functions in `public` to `anon` and `authenticated`. `REVOKE … FROM PUBLIC` does not remove those grants, so the migration revokes them by name. Any future migration that adds a table or function must do the same.
+- **SECURITY DEFINER functions:** only three, each with `SET search_path = ''`.
+  - `is_admin()`: reports only on the caller.
+  - `handle_new_auth_user()` and `handle_auth_user_email_change()`: Auth triggers.
+  - The enquiry and consultation triggers are SECURITY INVOKER. They read the profile and published resources using the caller's own RLS, so they need no extra privileges.
+- **Granting admin.** Only trusted SQL can grant admin, for example in the dev project's SQL editor: `update public.profiles set role = 'admin' where email = '<admin email>';` The API cannot do it: column grants and the `profiles_protect_columns` trigger both block it, even for an existing admin.
 
-- An `AFTER INSERT` trigger on `auth.users` creates a matching `profiles` row.
-- The trigger always assigns `role = 'client'`; it does not trust role metadata supplied during signup.
-- Authenticated users can update only `first_name`, `last_name` and `organisation` through the granted column permissions.
-- Clients cannot update `role` or `email` through the public client grant. Admin promotion must use a trusted server/service-role process and must never be exposed to client-side code.
+## 3. Frontend contracts and mapping decisions
 
-## Enquiry and consultation submission rules
+The frontend was **not** changed. These are the contracts the database now supports, and what the backend wiring must send.
 
-### Contact-page enquiries
+### Contact form (`features/enquiries`, on `develop`)
 
-- Anonymous and authenticated visitors may insert a contact enquiry.
-- Required fields: `first_name` (1–100), `last_name` (1–100), `email` (1–254), `subject` (1–150), `message` (1–5000).
-- Frontend source value `contact-page` is normalised by a `BEFORE INSERT` trigger to database value `contact_page`.
-- Contact-page enquiries cannot include `resource_id` or `resource_slug`.
-- Initial status is always forced to `new`, regardless of a client-supplied value.
+| Form field | Column | Rule (same as `features/enquiries/validation.ts`) |
+|---|---|---|
+| `firstName` | `first_name` | 1–100 characters after trimming |
+| `lastName` | `last_name` | 1–100 |
+| `email` | `email` | ≤ 254 characters, one `@`, a dot in the domain, no spaces |
+| `subject` | `subject` | 1–150 |
+| `message` | `message` | 1–5000 |
+| `source: "contact-page"` | `source` | stored as `contact_page`, the value the client portal types (`features/client/types.ts`) already use |
 
-### Resource enquiries
+When a signed-in client sends the contact form, the enquiry is linked to them (`user_id` from the session), so it appears in their portal. Visitors' enquiries have no `user_id`, and only admins can see them.
 
-- A user must be authenticated.
-- The backend resolves the submitted resource slug to a published `resources.id` before inserting.
-- Required insert payload: `source: 'resource'`, `resource_id`, and a non-empty `message` (1–5000 characters). `subject` is optional; if omitted, the database derives `Resource enquiry: <resource title>`.
-- The database trigger derives `user_id`, first name, last name and email from the verified Supabase Auth session/profile. Do not trust client-supplied identity fields.
-- The trigger stores the canonical resource slug and rejects unpublished or missing resources.
-- Initial status is always forced to `new`.
+### Resource enquiry dialog (`features/resources`, on `develop`)
 
-### Consultation requests
+The dialog has no fields. It sends only the resource slug. Decisions:
 
-- Anonymous and authenticated visitors may submit a consultation request.
-- If `user_id` is supplied, it must match the authenticated session; anonymous submissions leave it null.
-- Initial status is always forced to `pending`, regardless of a client-supplied value.
-- Only admins may update request status.
+| Value | How it is filled |
+|---|---|
+| Resource | The backend sends `resource_slug` (or `resource_id`). The database looks it up among **published** resources and stores `resource_id`, the canonical `resource_slug` and `resource_title`. Missing, unpublished and mismatched resources all give the same error. |
+| Identity | Must be signed in (no email to reply to otherwise). `user_id`, `first_name`, `last_name` and `email` come from the user's profile. Anything the client sends for these is replaced. If the profile has no name, `Client` / `User` is used. |
+| Subject | `Resource enquiry: <resource title>` unless one is sent |
+| Message | `Sent with the "Enquire About This Resource" button. No message was added.` unless one is sent |
 
-## Resource deletion and enquiry history
+### Registration (PR #21)
 
-`enquiries.resource_id` uses `ON DELETE RESTRICT`, not `ON DELETE SET NULL`. This is intentional because a resource enquiry must retain a valid resource relationship. A resource linked to enquiries cannot be physically deleted. Admins should unpublish/archive it instead. This preserves historical enquiry integrity and satisfies the source/resource CHECK constraint.
+`signUp` sends `first_name` and `last_name` in user metadata. The profile trigger:
+- uses only string values;
+- removes control characters, trims, and cuts names to 100 characters;
+- ignores everything else, including any `role`.
 
-## Grants and least privilege
+Bad metadata never makes registration fail. `profiles.email` is a copy of the Auth email and follows email changes.
 
-Table privileges are revoked from `anon` and `authenticated` before narrowly scoped grants are applied. RLS policies then restrict rows. In particular:
+### Client portal (`feature/w5-utsab-client-portal`)
 
-- clients receive no update grant on `profiles.role` or `profiles.email`;
-- clients receive no general update grant on enquiries or consultation requests;
-- the `status` update column grant is paired with admin-only UPDATE RLS policies;
-- saved-resource operations are limited by RLS to the current user.
+| Portal field | Source |
+|---|---|
+| `ClientEnquiry.resourceTitle` | `enquiries.resource_title`. Use this column instead of joining to `resources`: unpublished or deleted resources are hidden from clients, but the copy is kept. |
+| `ClientConsultation.serviceName` | join to `services`; `null` if the service is unpublished or deleted |
+| `ClientSavedResource` | join `saved_resources` to `resources`. Saved items whose resource is unpublished are hidden by RLS. |
+| `ClientProfile` | own `profiles` row. `updateProfile` may change only `first_name`, `last_name` and `organisation`; send `null` rather than an empty name. |
 
-## Required development verification before approval
+## 4. Changes from the original PR #17 migration
 
-The SQL file is a proposed migration and has **not yet been executed**. Before asking for approval, test on a clean development database only:
+Every problem below except 8 (a hardening change) was confirmed by running the test suite against the original migration: 38 of 127 checks failed.
 
-1. Apply the migration to a clean `future-path-studio-dev` database and confirm it completes without SQL errors.
-2. As `anon`, confirm only published services/resources are visible; confirm unpublished rows and private tables are not visible.
-3. As `anon`, insert a contact-page enquiry using `source = 'contact-page'`; confirm it is stored as `contact_page` with status `new`.
-4. As `anon`, attempt a resource enquiry and confirm it is rejected.
-5. Create two separate client accounts (A and B). Confirm A cannot read B's profile, enquiries, consultation requests or saved resources, and vice versa.
-6. As a client, attempt to change `profiles.role` to `admin`; confirm the update is denied.
-7. Register a new Auth user; confirm the profile trigger creates a profile with role `client`, even if signup metadata contains a role value of `admin`.
-8. As a client, submit a resource enquiry with a valid published `resource_id` and non-empty message; confirm identity fields and `user_id` are derived from the session and status is `new`.
-9. Attempt to submit `resolved`, `confirmed` or `completed` as an initial status; confirm triggers overwrite enquiry status to `new` and consultation status to `pending`.
-10. Attempt to delete a resource referenced by an enquiry; confirm deletion is blocked. Confirm unpublishing the resource remains possible for an admin.
-11. As an admin, confirm access to unpublished content and ability to manage services/resources and update enquiry/consultation statuses.
+| # | Problem | Fix |
+|---|---|---|
+| 1 | `anon` could execute every public function, including `is_admin()` and the trigger functions, because of Supabase default privileges (`REVOKE … FROM PUBLIC` does not remove them). | EXECUTE revoked from `PUBLIC`, `anon` and `authenticated` by name; only `authenticated` may run `is_admin()`. |
+| 2 | Clients could insert any column, including `status`, `created_at`, `id` and `user_id`. Status was overwritten by a trigger, but `created_at` could be back-dated. | Column-level INSERT grants. The trigger now also forces `created_at`; it remains as a second line of defence. |
+| 3 | Registration **failed** if signup metadata had a name over 100 characters (CHECK violation inside the Auth trigger). | Names are sanitised and cut to 100 characters; non-string values are ignored. |
+| 4 | Registration **failed** if the email had previously belonged to another account (`profiles.email` was UNIQUE and never updated after an email change). | UNIQUE removed (Auth owns uniqueness); new trigger keeps `profiles.email` in sync with `auth.users.email`. |
+| 5 | Resource enquiries could not be sent by the current dialog (it sends only the slug; the migration required `resource_id` and a message). | The database accepts a slug or id, and fills in the subject and message. |
+| 6 | A resource with enquiries could not be deleted (`ON DELETE RESTRICT`), and unpublished resources hid the title from the client's history. | `ON DELETE SET NULL` plus a new `resource_title` column; slug and title copies are kept. |
+| 7 | A signed-in client's contact enquiries and consultation requests were not linked to them (`user_id` was optional and client-supplied), so they never saw them. | `user_id` is always set from the session. |
+| 8 | `is_admin()` and the enquiry trigger were SECURITY DEFINER where no elevated privilege was needed. | Enquiry and consultation triggers are SECURITY INVOKER; `is_admin()` stays DEFINER, as RLS on `profiles` requires. |
+| 9 | Consultation requests could reference unpublished services. | Rejected unless the service is published. |
+| 10 | Only column grants protected `profiles.role`. | `profiles_protect_columns` trigger also blocks client changes to `id`, `email` and `role`. |
+| 11 | Blank names could be saved on profiles; enquiry and consultation emails were not checked. | Non-blank name checks; email format check matching the contact form. |
+| 12 | `saved_resources.user_id` had to be sent by the client. | Defaults to `auth.uid()`; RLS still checks it. |
 
-Record actual outcomes, errors and screenshots in the PR. Do not describe these checks as passed until they have been run.
+Kept from PR #17:
+- all six tables and their columns;
+- the `contact-page` → `contact_page` normalisation;
+- the separate anon and authenticated SELECT policies;
+- the `is_admin()` design;
+- the forced initial statuses;
+- the column limits;
+- the indexes.
 
-## Environment separation
+## 5. Testing the migration
 
-- Development: `future-path-studio-dev` — permitted target for clean migration and RLS testing.
-- Production: `future-path-studio` — do not run this migration or test SQL against it.
+### Files
+
+| File | Purpose |
+|---|---|
+| `supabase/verification/supabase_local_shim.sql` | Imitates the Supabase parts the migration relies on: the roles (with `postgres` **not** a superuser), `auth.users`, `auth.uid()` and Supabase's default privileges. Only for a plain PostgreSQL server; never run it on a Supabase project. |
+| `supabase/verification/rls_policies.test.sql` | 127 checks covering every rule above. Runs in one transaction and rolls back. |
+| `supabase/verification/rollback_initial_schema.sql` | Dev-only rollback (see section 7) |
+
+### How to run (plain PostgreSQL 15 or 17)
+
+Use a throwaway cluster whose superuser is **not** called `postgres`, because the shim creates that role:
+
+```sh
+initdb -D /tmp/fps-pg -U supabase_admin --auth=trust
+pg_ctl -D /tmp/fps-pg -o "-p 54329" start
+createdb -h 127.0.0.1 -p 54329 -U supabase_admin fps_verify
+psql -h 127.0.0.1 -p 54329 -U supabase_admin -d fps_verify -v ON_ERROR_STOP=1 -f supabase/verification/supabase_local_shim.sql
+psql -h 127.0.0.1 -p 54329 -U postgres       -d fps_verify -v ON_ERROR_STOP=1 -f supabase/migrations/20261127000000_initial_schema.sql
+psql -h 127.0.0.1 -p 54329 -U supabase_admin -d fps_verify -v ON_ERROR_STOP=1 -f supabase/verification/rls_policies.test.sql
+```
+
+The last command prints `PASS …` / `FAIL …` for each check and ends with `RLS tests: all 127 passed`, or with an error that gives the number of failures.
+
+With the Supabase CLI (needs Docker): `supabase start` applies the migration. Then run only the test file with `psql`, connected as a superuser of the local stack. This route has **not** been tried yet.
+
+### Results (6 December 2026)
+
+PostgreSQL binaries from the `@embedded-postgres/darwin-arm64` npm package, in a temporary directory; nothing was installed system-wide.
+
+| Run | Result |
+|---|---|
+| Corrected migration on PostgreSQL 17.12, applied as non-superuser `postgres` | applies cleanly; **127/127 passed** |
+| Corrected migration on PostgreSQL 15.20 | applies cleanly; **127/127 passed** |
+| Original PR #17 migration (`67a64bc`), same suite | applies cleanly; 89 passed, **38 failed** (the problems in section 4) |
+| Mutation check: 24 deliberate regressions, one at a time | 22 caught. The 2 that pass are equivalent: the removed `is_published` condition is already enforced by the caller's RLS inside the lookup. |
+| Rollback script, then re-apply, then suite | rollback removes all tables, functions and Auth triggers and keeps Auth users; re-apply and 127/127 pass |
+| Applying the migration a second time without rollback | fails: `must be owner of relation users` (`DROP TRIGGER … ON auth.users`). This is the same in the original. Supabase applies each migration once, so this matters only for manual re-runs. |
+
+What the 127 checks cover:
+- **Structure:** RLS on all six tables; every SECURITY DEFINER function pins `search_path`; no function executable by `anon`, and only `is_admin()` by `authenticated`; no anon policy calls `is_admin()`; exact table and column privileges.
+- **Registration:** a client profile is created; role metadata is ignored; oversized and non-string names are handled; missing metadata is handled; email changes are followed; a released email can be reused; duplicate SSO-style emails work.
+- **Visitors:**
+  - only published services and resources are visible;
+  - every private table and `auth.users` is refused;
+  - contact enquiries work and are normalised;
+  - status, `created_at` and `user_id` cannot be set;
+  - resource enquiries are refused;
+  - consultations work for published services only;
+  - no writes to content.
+- **Clients:**
+  - only their own profile is visible;
+  - no self-promotion and no email or id change;
+  - names and organisation are editable;
+  - blank names are rejected;
+  - enquiries and consultations are linked to them and cannot be attributed to someone else;
+  - resource enquiries work exactly as the current dialog sends them, and identity is replaced;
+  - unpublished and missing resources give the same error;
+  - saved resources are restricted to their own, published ones;
+  - no status changes, no content writes, no TRUNCATE;
+  - client B sees nothing of client A's.
+- **Admins:**
+  - see everything except saved resources;
+  - manage content and update statuses;
+  - invalid status values are rejected;
+  - cannot edit submissions, grant admin or delete history.
+- **Deletion:** resources and services can be deleted and history is kept; deleting an Auth user keeps their enquiries, unlinked.
+- **Constraints:** email format, every length limit (and the maximum lengths accepted), blank names, unknown source, contact enquiries carrying a resource, phone length.
+- **Second line of defence:** with grants deliberately widened, the triggers still force safe values and still block role and email changes.
+
+### Not verified yet
+
+- The real Supabase stack: GoTrue creating users through `auth.users`, PostgREST, and the hosted project's actual default privileges and `auth.users` columns. The shim copies the relevant behaviour, but it is not Supabase.
+- Requests through supabase-js. In particular, check that PostgREST insert requests sending only the submitted columns work with the column-level grants.
+- Whether the hosted `postgres` role can drop triggers on `auth.users` (affects rollback only).
+
+## 6. Deploying to the development project
+
+Only after the PR is approved, and only to `future-path-studio-dev`:
+
+1. Confirm the target project ref is the dev project (Dashboard → Project Settings), not production.
+2. Back up anything in the dev database you want to keep. The migration assumes the six tables do not exist yet. `CREATE TABLE IF NOT EXISTS` would silently keep an older table definition.
+3. Apply the migration, either:
+   - `supabase link --project-ref <dev ref>` then `supabase db push`, which records it as applied; or
+   - paste the file into the dev SQL editor, which does not record it in the migration history.
+4. Check RLS and policies with the two queries at the end of the migration file.
+5. Grant admin to the test admin account with trusted SQL (section 2).
+6. Add `services` and `resources` rows. The resource slugs must match `features/resources/resources.ts`, or resource enquiries will be rejected.
+7. Run the manual checks, through the website where possible:
+   - register (a profile is created with role `client`);
+   - send a contact enquiry as a visitor and as a client;
+   - client A and client B cannot see each other's data;
+   - a client cannot promote themselves;
+   - the admin sees everything.
+
+## 7. Rollback
+
+- **Development:** run `supabase/verification/rollback_initial_schema.sql`. It deletes all six tables and their data, the functions and the two `auth.users` triggers; Auth users are kept.
+  - Dropping the triggers needs the owner of `auth.users`. If the SQL editor reports `must be owner of relation users`, drop the triggers from a role that has that privilege, or reset the dev database (`supabase db reset --linked`, dev only; this erases all dev data).
+  - Remove the migration's row from the migration history if it was applied with `db push`.
+- **Production:** not applicable yet. Once real data exists, never roll back by dropping tables. Write a forward migration instead.
+
+## 8. Backend integration still required
+
+None of this is in this branch; the frontend is unchanged.
+
+1. **Contact form** (`features/enquiries/store.ts`):
+   - implement `EnquiryStore` with the cookie-session Supabase client from PR #21;
+   - insert `{ source: 'contact-page', first_name, last_name, email, subject, message }`;
+   - do **not** call `.select()` after the insert: visitors have no SELECT, so asking for the row back fails;
+   - log only the error code, not the error object, which includes the submitted values.
+2. **Resource enquiry** (`features/resources/requestResourceEnquiry.ts`):
+   - insert `{ source: 'resource', resource_slug }` with the cookie-session client;
+   - **visitors are refused.** Today the dialog is shown to everyone, so a "sign in to enquire" state is needed. This is a UI and Figma decision, not taken here;
+   - error `22023` means the resource is not available.
+3. **Admin role** (PR #21, `features/auth/roles.ts`): `resolveRole()` can read `profiles.role` for the current user through the session client; RLS returns only their own row. This unblocks the admin guard once both PRs are merged.
+4. **Client portal** (Utsab, W5): queries and mapping as in section 3.
+5. **Seed content:** `services` and `resources` rows matching the slugs used by the site. Not included here; the content source of truth needs a team decision.
+
+## 9. Remaining risks
+
+- **Real stack untested:** not yet run on Supabase itself (section 5). Repeat the checks on the dev project before relying on them.
+- **Spam:** visitors can insert enquiries and consultation requests. There is no rate limit or CAPTCHA at the database level; add them in the Server Actions (PR #21 items S1 and S2).
+- **Error details:** constraint errors include a `Failing row contains …` detail with the submitted values. These are only the caller's own data, but the backend should not show or log raw errors.
+- **Admin trust:** admins can read every profile, including email addresses, and delete content. Grant the role sparingly.
+- **Future migrations:** new tables and functions in `public` are exposed to `anon` and `authenticated` by Supabase's default privileges until revoked.
+- **Smaller gaps:**
+  - `preferred_date` may be in the past;
+  - consultation history does not keep a copy of the service name;
+  - the email check is deliberately simple.
+
+## 10. Environments
+
+- **Development:** `future-path-studio-dev`, the only permitted target for this migration and its manual checks.
+- **Production:** `future-path-studio`. Do not run this migration or any test SQL against it.
 - Never commit `.env` files, service-role keys or database passwords.
