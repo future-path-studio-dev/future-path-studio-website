@@ -322,7 +322,7 @@ $$, 'new@example.com,old@example.com', 'profile email follows Auth email changes
 
 UPDATE public.profiles SET role = 'admin' WHERE id = '00000000-0000-0000-0000-0000000000ad';
 SELECT rls_test.ok((SELECT role = 'admin' FROM public.profiles WHERE id = '00000000-0000-0000-0000-0000000000ad'),
-    'a trusted database role (SQL editor / service role) can promote an admin');
+    'a trusted database role (the table owner, as in the SQL editor) can promote an admin');
 
 -- ---------------------------------------------------------------------------
 -- 3. Anonymous visitors
