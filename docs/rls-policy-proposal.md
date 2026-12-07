@@ -2,7 +2,10 @@
 
 Describes `supabase/migrations/20261127000000_initial_schema.sql` as corrected on `fix/w5-database-rls-corrections` (based on PR #17 by Prokash). Everything below matches the SQL in that file and has been checked by the automated tests in `supabase/verification/`.
 
-**Status:** tested on disposable local PostgreSQL 17.12 and 15.20 databases that imitate Supabase. **Not yet applied to any Supabase project.** Apply only to `future-path-studio-dev`, after review. Never to production.
+**Status:**
+- Tested on disposable local PostgreSQL 17.12 and 15.20 databases that imitate Supabase.
+- **Applied to `future-path-studio-dev` on 6 December 2026** with `supabase db push`, and verified there with read-only checks and temporary-fixture read and write tests. See `docs/hosted-dev-verification.md`.
+- Never apply to production without a separate decision.
 
 ## 1. Tables and relationships
 
@@ -30,7 +33,8 @@ RLS is enabled on all six tables: `profiles`, `services`, `resources`, `enquirie
 | Visitor | Requests with the publishable key and no session (`anon`) | — |
 | Client | Any signed-in user (`authenticated`) | default for every new account |
 | Admin | Signed-in user whose `profiles.role = 'admin'` | checked by `public.is_admin()` on every request; never taken from the JWT or user metadata |
-| Trusted | `service_role` key, SQL editor, migrations | bypasses RLS; never used by the website |
+| Trusted (owner) | SQL editor, `supabase db push` / `db query` (role `postgres`) | owns the tables; full access; used for migrations and for granting admin |
+| `service_role` | Secret / service-role key | **not used by the website**. Has BYPASSRLS, but on current Supabase defaults the migration leaves it **no** `SELECT`, `INSERT`, `UPDATE` or `DELETE` on these tables (see "`service_role`" below) |
 
 | Table | Visitor | Client | Admin |
 |---|---|---|---|
@@ -58,7 +62,20 @@ Nobody can delete enquiries or consultation requests through the API, and nobody
 ### Points worth knowing
 
 - **Visitors never run `is_admin()`.** The visitor SELECT policies on `services` and `resources` are separate policies (`TO anon`) with no call to `is_admin()`, and `anon` has no EXECUTE on any public function.
-- **Supabase default privileges.** Supabase automatically grants ALL on new tables and EXECUTE on new functions in `public` to `anon` and `authenticated`. `REVOKE … FROM PUBLIC` does not remove those grants, so the migration revokes them by name. Any future migration that adds a table or function must do the same.
+- **Supabase default privileges differ between projects.** The migration must work under both behaviours, and it does (tested both ways, section 5):
+  - **Older projects:** Supabase grants ALL on new tables, and EXECUTE on new functions, in `public` to `anon`, `authenticated` and `service_role`.
+  - **`future-path-studio-dev` (checked 6 December 2026):** new tables created by `postgres` give `anon`, `authenticated` and `service_role` only `TRUNCATE`, `REFERENCES`, `TRIGGER` and `MAINTAIN`.
+  - `REVOKE … FROM PUBLIC` does not remove grants made to named roles, so the migration revokes from `anon` and `authenticated` by name and then grants only what each needs.
+  - Any future migration that adds a table or function must do the same, and must grant `service_role` explicitly if a feature needs it.
+  - The comment above section 9 of the migration describes only the older behaviour. The SQL is correct for both, and the applied migration is not edited.
+- **`service_role`.** On hosted dev, `service_role` holds only `TRUNCATE`, `REFERENCES`, `TRIGGER` and `MAINTAIN` on the six tables, left over from the default privileges.
+  - Secret-key requests to the Data API return `42501 permission denied` (grants are checked before RLS).
+  - **Nothing needs it today:**
+    - the website and PR #21 use the publishable key with user sessions;
+    - admin promotion uses the SQL editor;
+    - Supabase Auth writes `auth.users` as `supabase_auth_admin`, and the profile triggers are SECURITY DEFINER.
+  - **No follow-up migration is required.** If a server-side feature (for example a scheduled job) later needs the secret key, add a **new** migration with the narrowest grants it needs, for example `GRANT SELECT, UPDATE (status) ON public.enquiries TO service_role;`. Do not grant ALL.
+  - Optional hardening, if the team wants least privilege: a new migration with `REVOKE TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON <the six tables> FROM service_role;`.
 - **SECURITY DEFINER functions:** only three, each with `SET search_path = ''`.
   - `is_admin()`: reports only on the caller.
   - `handle_new_auth_user()` and `handle_auth_user_email_change()`: Auth triggers.
@@ -148,6 +165,9 @@ Kept from PR #17:
 | `supabase/verification/supabase_local_shim.sql` | Imitates the Supabase parts the migration relies on: the roles (with `postgres` **not** a superuser), `auth.users`, `auth.uid()` and Supabase's default privileges. Only for a plain PostgreSQL server; never run it on a Supabase project. |
 | `supabase/verification/rls_policies.test.sql` | 127 checks covering every rule above. Runs in one transaction and rolls back. |
 | `supabase/verification/rollback_initial_schema.sql` | Dev-only rollback (see section 7) |
+| `supabase/verification/supabase_local_shim_hosted_defaults.sql` | Optional overlay for the shim: reproduces the default privileges observed on `future-path-studio-dev` instead of the older Supabase defaults |
+| `supabase/verification/rls_gap.test.sql` | 90 checks (92 with the hosted-defaults overlay): client B's own writes, `service_role` and `TRUNCATE` privileges, registration without email, email sync, account deletion, constraint boundaries, widened-grant protection |
+| `supabase/verification/privilege_snapshot.sql` | Read-only JSON snapshot of privileges, policies and triggers; safe to run on the hosted dev project to compare it with a local database |
 
 ### How to run (plain PostgreSQL 15 or 17)
 
@@ -163,6 +183,13 @@ psql -h 127.0.0.1 -p 54329 -U supabase_admin -d fps_verify -v ON_ERROR_STOP=1 -f
 ```
 
 The last command prints `PASS …` / `FAIL …` for each check and ends with `RLS tests: all 127 passed`, or with an error that gives the number of failures.
+
+Then run `rls_gap.test.sql` the same way; it ends with `Gap tests (legacy defaults): all 90 passed`.
+
+To test against the default privileges seen on the hosted dev project:
+- use a fresh cluster (roles are cluster-wide);
+- after the shim, run `supabase_local_shim_hosted_defaults.sql` as `supabase_admin`, before the migration;
+- the suites then end with 127 and `Gap tests (hosted defaults): all 92 passed`.
 
 With the Supabase CLI (needs Docker): `supabase start` applies the migration. Then run only the test file with `psql`, connected as a superuser of the local stack. This route has **not** been tried yet.
 
@@ -210,15 +237,31 @@ What the 127 checks cover:
 - **Constraints:** email format, every length limit (and the maximum lengths accepted), blank names, unknown source, contact enquiries carrying a resource, phone length.
 - **Second line of defence:** with grants deliberately widened, the triggers still force safe values and still block role and email changes.
 
+Additional local results (6 December 2026, PostgreSQL 17.12, one disposable cluster per mode):
+
+| Run | Result |
+|---|---|
+| `rls_policies.test.sql`, older defaults / hosted-dev defaults | 127/127 and 127/127 passed |
+| `rls_gap.test.sql`, older defaults / hosted-dev defaults | 90/90 and 92/92 passed |
+| Rollback, re-apply, both suites (hosted-dev defaults) | 127/127 and 92/92 passed |
+| `privilege_snapshot.sql`, local (hosted-dev defaults) vs hosted dev | identical |
+| Negative controls (extra `TRUNCATE` grant, dropped email-sync trigger, dropped `profiles_protect_columns`) | detected by the suites |
+
+### Verified on the hosted dev project
+
+See `docs/hosted-dev-verification.md`.
+- GoTrue creating users (signup trigger profiles), PostgREST reads and writes with the publishable key and real sessions: 50/50 read and 46/46 write checks.
+- The hosted default privileges; and that PostgREST inserts sending only the submitted columns work with the column-level grants.
+
 ### Not verified yet
 
-- The real Supabase stack: GoTrue creating users through `auth.users`, PostgREST, and the hosted project's actual default privileges and `auth.users` columns. The shim copies the relevant behaviour, but it is not Supabase.
-- Requests through supabase-js. In particular, check that PostgREST insert requests sending only the submitted columns work with the column-level grants.
+- The website itself calling Supabase through supabase-js (belongs with PR #21's integration).
+- A real email change through GoTrue on hosted dev (the trigger is verified locally).
 - Whether the hosted `postgres` role can drop triggers on `auth.users` (affects rollback only).
 
 ## 6. Deploying to the development project
 
-Only after the PR is approved, and only to `future-path-studio-dev`:
+Done for `future-path-studio-dev` on 6 December 2026, before PR approval, with explicit approval for hosted testing, so that the PR could be tested on the real stack. Steps 1–4 and the access checks in step 7 were carried out (`docs/hosted-dev-verification.md`); steps 5 and 6 (real admin account, seed content) are still to do. Steps, for reference and for any reset of the dev project:
 
 1. Confirm the target project ref is the dev project (Dashboard → Project Settings), not production.
 2. Back up anything in the dev database you want to keep. The migration assumes the six tables do not exist yet. `CREATE TABLE IF NOT EXISTS` would silently keep an older table definition.
@@ -265,7 +308,10 @@ None of this is in this branch; the frontend is unchanged.
 - **Spam:** visitors can insert enquiries and consultation requests. There is no rate limit or CAPTCHA at the database level; add them in the Server Actions (PR #21 items S1 and S2).
 - **Error details:** constraint errors include a `Failing row contains …` detail with the submitted values. These are only the caller's own data, but the backend should not show or log raw errors.
 - **Admin trust:** admins can read every profile, including email addresses, and delete content. Grant the role sparingly.
-- **Future migrations:** new tables and functions in `public` are exposed to `anon` and `authenticated` by Supabase's default privileges until revoked.
+- **Future migrations:**
+  - Depending on the project's defaults, new tables and functions in `public` are either fully exposed to `anon` and `authenticated` (older defaults) or carry `TRUNCATE`, `REFERENCES`, `TRIGGER` and `MAINTAIN` for them (current dev defaults), until revoked.
+  - `service_role` gets no data access unless granted explicitly.
+  - Revoke and grant explicitly in every migration, and re-run `privilege_snapshot.sql` after applying it.
 - **Smaller gaps:**
   - `preferred_date` may be in the past;
   - consultation history does not keep a copy of the service name;
