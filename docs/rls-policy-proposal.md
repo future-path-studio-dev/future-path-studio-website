@@ -4,7 +4,7 @@ Describes `supabase/migrations/20261127000000_initial_schema.sql` as corrected o
 
 **Status:**
 - Tested on disposable local PostgreSQL 17.12 and 15.20 databases that imitate Supabase.
-- **Applied to `future-path-studio-dev` on 6 December 2026** with `supabase db push`, and verified there with read-only checks and temporary-fixture read and write tests. See `docs/hosted-dev-verification.md`.
+- **Applied to `future-path-studio-dev` on 6 December 2026** with `supabase db push`. Hosted verification there passed **96 of 96** read and write checks (50 read, 46 write) with temporary fixtures, plus read-only structure checks. See `docs/hosted-dev-verification.md`.
 - Never apply to production without a separate decision.
 
 ## 1. Tables and relationships
@@ -250,7 +250,7 @@ Additional local results (6 December 2026, PostgreSQL 17.12, one disposable clus
 ### Verified on the hosted dev project
 
 See `docs/hosted-dev-verification.md`.
-- GoTrue creating users (signup trigger profiles), PostgREST reads and writes with the publishable key and real sessions: 50/50 read and 46/46 write checks.
+- GoTrue creating users (signup trigger profiles), PostgREST reads and writes with the publishable key and real sessions: 50/50 read and 46/46 write checks (96/96 in total).
 - The hosted default privileges; and that PostgREST inserts sending only the submitted columns work with the column-level grants.
 
 ### Not verified yet
