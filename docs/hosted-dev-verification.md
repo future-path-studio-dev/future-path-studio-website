@@ -2,6 +2,8 @@
 
 Evidence that `supabase/migrations/20261127000000_initial_schema.sql` behaves as designed on the hosted **development** project `future-path-studio-dev`. Companion to `docs/rls-policy-proposal.md`.
 
+**Summary:** the migration was applied to `future-path-studio-dev` on 6 December 2026, and hosted read and write verification passed **96 of 96** checks (50 read, 46 write).
+
 Only non-sensitive results are recorded here. No keys, tokens, passwords, emails, user IDs or row contents. The production project `future-path-studio` was never linked, queried or changed.
 
 ## 1. Deployment (6 December 2026)
