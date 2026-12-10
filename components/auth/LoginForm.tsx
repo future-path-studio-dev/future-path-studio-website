@@ -3,10 +3,9 @@
 import Link from "next/link";
 import { useActionState, useState } from "react";
 import { signIn } from "@/features/auth/authService";
-import { unavailableMessage } from "@/features/auth/content";
+import { unconfirmedMessage, unavailableMessage } from "@/features/auth/content";
 import { idleResult, type LoginResult } from "@/features/auth/types";
 import { loginFields, validateLogin, validateLoginField, type LoginField, type LoginValues } from "@/features/auth/validation";
-import AuthCheckbox from "./AuthCheckbox";
 import AuthField from "./AuthField";
 import AuthNotice from "./AuthNotice";
 import AuthSuccess from "./AuthSuccess";
@@ -16,8 +15,8 @@ import { useAuthForm } from "./useAuthForm";
 // Figma Login form card: default 11:9, filled 136:84, error 136:141, success 136:200.
 export default function LoginForm() {
   const [result, formAction, pending] = useActionState<LoginResult, FormData>(signIn, idleResult);
-  const form = useAuthForm<LoginValues, LoginField>({
-    initial: { email: "", password: "", remember: false },
+  const form = useAuthForm<LoginValues, LoginField, "unconfirmed">({
+    initial: { email: "", password: "" },
     fields: loginFields,
     result,
     action: formAction,
@@ -31,7 +30,7 @@ export default function LoginForm() {
       <AuthSuccess
         heading="Login successful."
         body="Welcome back! You have signed in to The Future Path Studio."
-        action={{ label: "Continue", href: "/" }}
+        action={{ label: "Continue", href: "/client" }}
       />
     );
   }
@@ -43,13 +42,15 @@ export default function LoginForm() {
       ? `Please correct ${form.errorCount === 1 ? "1 error" : `${form.errorCount} errors`} in the form.`
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
-        : rejected
-          ? "Incorrect email or password. Please try again."
-          : result.status === "error"
-            ? "Something went wrong. Please try again."
-            : googleNotice
-              ? "Continue with Google is not available yet."
-              : "";
+        : result.status === "unconfirmed"
+          ? `${unconfirmedMessage.title} ${unconfirmedMessage.body}`
+          : rejected
+            ? "Incorrect email or password. Please try again."
+            : result.status === "error"
+              ? "Something went wrong. Please try again."
+              : googleNotice
+                ? "Continue with Google is not available yet."
+                : "";
 
   return (
     <>
@@ -61,6 +62,11 @@ export default function LoginForm() {
       </p>
       {rejected ? <AuthNotice id="login-error" tone="error" title="Incorrect email or password. Please try again." /> : null}
       {!pending && result.status === "error" ? <AuthNotice tone="error" title="Something went wrong. Please try again." /> : null}
+      {!pending && result.status === "unconfirmed" ? (
+        <AuthNotice tone="info" title={unconfirmedMessage.title}>
+          {unconfirmedMessage.body}
+        </AuthNotice>
+      ) : null}
       {!pending && result.status === "unavailable" ? (
         <AuthNotice tone="info" title={unavailableMessage.title}>
           {unavailableMessage.body}
@@ -98,14 +104,11 @@ export default function LoginForm() {
           inputRef={form.register("password")}
         />
 
-        <div className="flex min-h-7 w-full flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <AuthCheckbox
-            id="login-remember"
-            name="remember"
-            label="Remember me"
-            checked={form.values.remember}
-            onChange={(event) => form.setValue("remember", event.target.checked)}
-          />
+        {/* The Figma Login card also has "Remember me" in this row. It is hidden until
+            it can control the session lifetime; Supabase sessions are currently
+            persistent either way, so showing it would mislead people on shared
+            devices. The link stays right-aligned in the same 28px row. */}
+        <div className="flex min-h-7 w-full items-center justify-end">
           <Link href="/forgot-password" className="text-sm/[22px] font-semibold text-brand-secondary hover:underline">
             Forgot password?
           </Link>
