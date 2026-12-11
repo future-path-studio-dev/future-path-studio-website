@@ -27,7 +27,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return null;
     if (!data.user.email_confirmed_at) return null;
-    return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole() };
+    return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole(data.user.id) };
   } catch (error) {
     console.error("Session verification failed", error);
     return null;
