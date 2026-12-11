@@ -116,17 +116,16 @@ export default function ServiceDetail({ service }: { service: Service }) {
             ))}
           </ul>
 
-          {/* Temporary: routes to the contact form until Services & Booking
-              (Figma 469:953) is implemented. */}
+          {/* Opens the consultation booking form with this service preselected. */}
           <Link
-            href="/contact"
+            href={`/book-consultation?service=${service.slug}`}
             aria-describedby="consultation-note"
             className="mt-2 flex w-full items-center justify-center rounded-lg bg-brand-primary py-[13px] text-sm/[normal] font-bold text-white hover:bg-brand-hover"
           >
             Request a Consultation
           </Link>
           <p id="consultation-note" className="mt-2 w-full text-center text-xs/[18px] text-muted">
-            Opens our contact form to send an enquiry. This is not a confirmed booking.
+            Sends a consultation request. This is not a confirmed booking.
           </p>
           <Link
             href="/services"
