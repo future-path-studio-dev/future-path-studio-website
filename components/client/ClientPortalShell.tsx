@@ -17,8 +17,8 @@ export default function ClientPortalShell({
   children: ReactNode;
 }) {
   return (
-    <main className="mx-auto grid w-full max-w-[1440px] items-start gap-6 px-5 py-6 min-[600px]:py-8 min-[900px]:grid-cols-[260px_minmax(0,1fr)] min-[900px]:gap-8 min-[900px]:px-[clamp(32px,5vw,72px)]">
-      <aside className="min-[900px]:sticky min-[900px]:top-[88px] min-[900px]:rounded-fps-large min-[900px]:border min-[900px]:border-border min-[900px]:bg-surface min-[900px]:p-4 min-[900px]:shadow-[0_6px_18px_rgba(15,36,56,0.06)]">
+    <main className="mx-auto grid w-full max-w-[1440px] grid-cols-[minmax(0,1fr)] items-start gap-6 px-5 py-6 min-[600px]:py-8 min-[900px]:grid-cols-[260px_minmax(0,1fr)] min-[900px]:gap-8 min-[900px]:px-[clamp(32px,5vw,72px)]">
+      <aside className="min-w-0 min-[900px]:sticky min-[900px]:top-[88px] min-[900px]:rounded-fps-large min-[900px]:border min-[900px]:border-border min-[900px]:bg-surface min-[900px]:p-4 min-[900px]:shadow-[0_6px_18px_rgba(15,36,56,0.06)]">
         <p className="mb-3 px-2 text-[12px]/[normal] font-semibold tracking-[1px] text-muted max-[899px]:hidden">MY ACCOUNT</p>
         <ClientPortalNav />
       </aside>
