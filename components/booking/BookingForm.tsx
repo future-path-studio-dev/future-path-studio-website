@@ -65,7 +65,9 @@ export default function BookingForm({ initialService = "", today, onSuccess }: B
   const [values, setValues] = useState<BookingValues>({ ...emptyBooking, service: initialService });
   const [errors, setErrors] = useState<BookingErrors>({});
   const [attempted, setAttempted] = useState(false);
-  const [handledResult, setHandledResult] = useState<BookingResult>(result);
+  // Start from the initial state (not `result`) so a result that arrives with
+  // the first render, e.g. after a submit before JavaScript loaded, is applied.
+  const [handledResult, setHandledResult] = useState<BookingResult>(initialBookingResult);
   const [focusRequest, setFocusRequest] = useState(0);
   const dateRange = bookingDateRange(today);
 
