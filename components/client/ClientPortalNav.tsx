@@ -11,21 +11,21 @@ export const clientPortalNavigation = [
   { label: "Profile & Settings", href: "/client/profile", icon: "⚙" },
 ] as const;
 
-// Sidebar on desktop, horizontally scrolling tabs on mobile.
+// Sidebar on desktop, a two-column grid of buttons on mobile (no sideways scrolling).
 export default function ClientPortalNav() {
   const pathname = usePathname();
 
   return (
     <nav aria-label="Client portal">
-      <ul className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1 min-[900px]:mx-0 min-[900px]:flex-col min-[900px]:gap-1 min-[900px]:overflow-visible min-[900px]:px-0 min-[900px]:pb-0">
+      <ul className="grid grid-cols-2 gap-2 min-[900px]:flex min-[900px]:flex-col min-[900px]:gap-1">
         {clientPortalNavigation.map((item) => {
           const active = pathname === item.href;
           return (
-            <li key={item.href} className="shrink-0">
+            <li key={item.href} className="min-w-0 last:col-span-2">
               <Link
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-3 rounded-fps-medium border px-4 py-2.5 text-sm/[normal] font-semibold whitespace-nowrap transition-colors min-[900px]:border-transparent min-[900px]:py-3 ${
+                className={`flex items-center gap-3 rounded-fps-medium border px-4 py-2.5 text-[13px]/[normal] font-semibold transition-colors min-[600px]:text-sm/[normal] min-[900px]:border-transparent min-[900px]:py-3 ${
                   active
                     ? "border-brand-primary bg-brand-primary text-white"
                     : "border-border bg-surface text-foreground hover:bg-alternate hover:text-brand-primary min-[900px]:bg-transparent"

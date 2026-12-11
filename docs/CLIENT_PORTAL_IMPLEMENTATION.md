@@ -21,7 +21,7 @@ Shared pieces:
 ## Layout
 
 - **Desktop (900 px and wider):** sticky sidebar navigation beside the content.
-- **Mobile:** the navigation becomes a row of horizontally scrolling tabs above the content. The current page is marked with `aria-current="page"`.
+- **Mobile:** the navigation becomes a two-column grid of buttons above the content, so nothing scrolls sideways. The current page is marked with `aria-current="page"`.
 - **Loading:** each page renders its data inside `<Suspense>`, with a skeleton fallback. When the data comes from the session, it streams in at request time.
 - **Empty states:** every list has one, with a link to the next step (Contact, Book a consultation, Browse resources).
 - **Status chips:**
