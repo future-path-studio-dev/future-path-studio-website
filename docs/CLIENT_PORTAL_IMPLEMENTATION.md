@@ -43,28 +43,9 @@ All pages read one object from `getClientPortalData()` in `features/client/porta
 
 **Profile form:** `features/client/updateProfile.ts` validates the fields and currently returns `unavailable`. The backend should update `profiles` for `requireUser().id` only. It must never change `role` or `email`. Email is read-only in the UI.
 
-## Wiring with PR #21 (auth)
+## Portal layout and wiring (after PR #21)
 
-PR #21 owns `app/client/layout.tsx` (the site Navbar and Footer), `app/client/page.tsx`, and the login protection (`proxy.ts`, `requireUser()`). To avoid merge conflicts, this branch does not touch those files.
-
-Until PR #21 is merged:
-- the new `/client/*` pages show without the site header and footer
-- `/client` itself shows a 404
-
-After it is merged, replace the placeholder body of `app/client/page.tsx` with:
-
-```tsx
-<ClientPortalShell title="Dashboard" description="An overview of your account.">
-  <Suspense fallback={<ClientPortalLoading />}>
-    <Dashboard />
-  </Suspense>
-</ClientPortalShell>
-
-async function Dashboard() {
-  await requireUser();
-  const data = await getClientPortalData();
-  return <ClientDashboard data={data} />;
-}
-```
-
-Keep the Sign out button, for example in the dashboard header.
+- `app/client/layout.tsx` now uses `components/client/ClientPortalHeader.tsx` (slim dark app bar with the logo, a "Client Portal" label and "Back to website") instead of the public Navbar and Footer, so the portal looks like an account area rather than the marketing site.
+- The page background is `bg-alternate`; the sidebar and the page content sit on white cards.
+- `app/client/page.tsx` renders the dashboard (`ClientDashboard`) behind `requireUser()`, shows the signed-in email, and keeps the Log out button in the page header (`actions` prop of `ClientPortalShell`).
+- Login protection (`proxy.ts`, `requireUser()`) is unchanged.

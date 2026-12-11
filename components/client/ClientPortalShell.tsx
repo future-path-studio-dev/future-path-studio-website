@@ -7,31 +7,30 @@ import ClientPortalNav from "./ClientPortalNav";
 export default function ClientPortalShell({
   title,
   description,
+  actions,
   children,
 }: {
   title: string;
   description?: string;
+  /** Optional content on the right of the page title, e.g. the Log out button. */
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <main className="bg-background">
-      <div className="fps-container grid items-start gap-6 py-8 min-[600px]:py-12 min-[900px]:grid-cols-[240px_minmax(0,1fr)] min-[900px]:gap-10">
-        <aside className="min-[900px]:sticky min-[900px]:top-[112px]">
-          <p className="mb-3 text-[13px]/[normal] font-semibold tracking-[1px] text-brand-accent max-[899px]:hidden">
-            CLIENT PORTAL
-          </p>
-          <ClientPortalNav />
-        </aside>
-        <div className="flex min-w-0 flex-col gap-6">
-          <header className="flex flex-col gap-2">
-            <p className="text-[11px]/[normal] font-semibold tracking-[1px] text-brand-accent min-[900px]:hidden">
-              CLIENT PORTAL
-            </p>
-            <h1 className="text-[28px]/[normal] font-bold text-foreground min-[600px]:text-[36px]/[normal]">{title}</h1>
+    <main className="mx-auto grid w-full max-w-[1440px] items-start gap-6 px-5 py-6 min-[600px]:py-8 min-[900px]:grid-cols-[260px_minmax(0,1fr)] min-[900px]:gap-8 min-[900px]:px-[clamp(32px,5vw,72px)]">
+      <aside className="min-[900px]:sticky min-[900px]:top-[88px] min-[900px]:rounded-fps-large min-[900px]:border min-[900px]:border-border min-[900px]:bg-surface min-[900px]:p-4 min-[900px]:shadow-[0_6px_18px_rgba(15,36,56,0.06)]">
+        <p className="mb-3 px-2 text-[12px]/[normal] font-semibold tracking-[1px] text-muted max-[899px]:hidden">MY ACCOUNT</p>
+        <ClientPortalNav />
+      </aside>
+      <div className="flex min-w-0 flex-col gap-6 rounded-fps-large border border-border bg-surface p-5 shadow-[0_6px_18px_rgba(15,36,56,0.06)] min-[600px]:p-8">
+        <header className="flex flex-col gap-4 border-b border-border pb-5 min-[600px]:flex-row min-[600px]:items-start min-[600px]:justify-between">
+          <div className="flex flex-col gap-2">
+            <h1 className="text-[26px]/[normal] font-bold text-foreground min-[600px]:text-[32px]/[normal]">{title}</h1>
             {description ? <p className="text-sm/[22px] text-muted min-[600px]:text-base/[26px]">{description}</p> : null}
-          </header>
-          {children}
-        </div>
+          </div>
+          {actions ? <div className="shrink-0">{actions}</div> : null}
+        </header>
+        {children}
       </div>
     </main>
   );

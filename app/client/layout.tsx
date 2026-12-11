@@ -1,15 +1,15 @@
 import type { ReactNode } from "react";
-import Footer from "@/components/layout/Footer";
-import Navbar from "@/components/layout/Navbar";
+import ClientPortalHeader from "@/components/client/ClientPortalHeader";
 
-// Presentation only. Layouts are not a security boundary: every page and
+// Client portal frame: its own slim app header instead of the public Navbar
+// and Footer, so signed-in pages look like an account area, not the marketing
+// site. Presentation only. Layouts are not a security boundary: every page and
 // Server Action under /client calls requireUser() itself.
 export default function ClientLayout({ children }: { children: ReactNode }) {
   return (
-    <>
-      <Navbar />
+    <div className="flex min-h-full flex-1 flex-col bg-alternate">
+      <ClientPortalHeader />
       <div className="flex-1">{children}</div>
-      <Footer />
-    </>
+    </div>
   );
 }
