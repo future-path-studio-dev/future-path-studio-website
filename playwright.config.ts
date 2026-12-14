@@ -1,7 +1,12 @@
 import { defineConfig, devices } from '@playwright/test';
+
 export default defineConfig({
   testDir: './tests/e2e',
- reporter: [['list'], ['html', { open: 'never' }]],
+
+  reporter: [
+    ['list'],
+    ['html', { open: 'never' }],
+  ],
 
   use: {
     baseURL: 'http://localhost:3000',
@@ -12,6 +17,10 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'mobile-chrome',
+      use: { ...devices['Pixel 7'] },
     },
   ],
 

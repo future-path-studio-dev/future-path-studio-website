@@ -37,6 +37,8 @@ test.describe('Registration Page Tests', () => {
   });
 
   test('login navigation link is available', async ({ page }) => {
-    await expect(page.locator('a[href="/login"]').first()).toBeVisible();
+    await expect(
+      page.locator('a[href="/login"]:visible').first()
+    ).toBeVisible();
   });
 });
