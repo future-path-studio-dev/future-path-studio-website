@@ -18,7 +18,10 @@ export type CurrentUser = { id: string; email: string | null; role: Role };
  * Uses auth.getUser(), which validates the session with the Supabase Auth
  * server on every call, so revoked, expired or deleted sessions are rejected.
  * Accounts awaiting email confirmation are never treated as signed in.
- * Memoised per request with React cache().
+ * The role comes from public.is_admin(), called with this same client, and so
+ * with the verified user's own session (see roles.ts).
+ * Memoised per request with React cache(), so a demotion takes effect on the
+ * user's next request.
  */
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // Wait for a real request before touching the session. cookies() alone is not
@@ -36,7 +39,8 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return null;
     if (!data.user.email_confirmed_at) return null;
-    return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole() };
+    // Only verified, confirmed users reach the role check.
+    return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole(supabase) };
   } catch (error) {
     console.error("Session verification failed", error);
     return null;
