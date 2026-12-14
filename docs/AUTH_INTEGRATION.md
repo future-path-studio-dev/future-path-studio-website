@@ -80,7 +80,7 @@ Protected page / Server Action / data function
 - **No account enumeration.** Registration shows the same "Check your email" result whether or not the address exists, and Forgot Password always shows the same neutral confirmation.
 - **Roles never come from `user_metadata`** (user-editable) or the client. `app_metadata` is also ignored until the team decides the role source.
 - **Fail closed.** With missing or invalid Supabase config, forms report "Account access is not available yet." and `/client` and `/admin` redirect to `/login`. If the Auth server can't be reached, the user is treated as signed out.
-- **Cache Components.** `createSupabaseServerClient()` always reads `cookies()` first, so protected content is never prerendered at build time.
+- **Cache Components.** `createSupabaseServerClient()` always reads `cookies()` first, so protected content is never prerendered at build time. `getCurrentUser()` also awaits `connection()` first: with `partialPrefetching`, the App Shell prefetch prerender resolves `cookies()`, and the Supabase SDK's session expiry check (`Date.now()`) would then run inside a prerender, which Cache Components rejects. Session verification therefore only ever runs for a real request.
 
 ## Required Supabase setup before real authentication testing
 

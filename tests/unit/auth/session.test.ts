@@ -3,9 +3,21 @@ import { authError, confirmedUser, fakeSupabase, RedirectSignal, unconfirmedUser
 
 // Server-side guards used by protected pages, Server Actions and data access.
 const client: { current: FakeSupabase | null } = { current: null };
+// Order in which the request boundary and the session read happen.
+const calls: string[] = [];
+const connection = vi.hoisted(() => ({ impl: async () => {} }));
 
 vi.mock('@/lib/supabase/server', () => ({
-  createSupabaseServerClient: async () => client.current,
+  createSupabaseServerClient: async () => {
+    calls.push('createSupabaseServerClient');
+    return client.current;
+  },
+}));
+vi.mock('next/server', () => ({
+  connection: () => {
+    calls.push('connection');
+    return connection.impl();
+  },
 }));
 vi.mock('next/navigation', () => ({
   redirect: (url: string) => {
@@ -18,6 +30,8 @@ const { getCurrentUser, requireAdmin, requireUser } = await import('@/features/a
 let supabase: FakeSupabase;
 
 beforeEach(() => {
+  calls.length = 0;
+  connection.impl = async () => {};
   supabase = fakeSupabase();
   client.current = supabase;
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -56,6 +70,33 @@ describe('getCurrentUser', () => {
       error: null,
     });
     expect((await getCurrentUser())?.role).toBe('client');
+  });
+});
+
+// Regression: with Cache Components and partialPrefetching, the App Shell
+// prefetch prerender resolves cookies(), and the Supabase SDK then reads
+// Date.now(), which Next.js rejects during prerendering ("Blocking Route").
+describe('request-time boundary', () => {
+  it('waits for the incoming request before reading the session', async () => {
+    await getCurrentUser();
+    expect(calls).toEqual(['connection', 'createSupabaseServerClient']);
+  });
+
+  it('never reads cookies or contacts the Auth server while prerendering', async () => {
+    // During a prerender connection() never resolves; Next.js abandons the render.
+    connection.impl = () => new Promise<void>(() => {});
+    const pending = getCurrentUser();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(calls).toEqual(['connection']);
+    expect(supabase.auth.getUser).not.toHaveBeenCalled();
+    void pending;
+  });
+
+  it('verifies every request separately rather than reusing an earlier user', async () => {
+    expect((await getCurrentUser())?.id).toBe(confirmedUser.id);
+    supabase.auth.getUser.mockResolvedValueOnce({ data: { user: null }, error: authError('session_not_found', 403) });
+    expect(await getCurrentUser()).toBeNull();
+    expect(supabase.auth.getUser).toHaveBeenCalledTimes(2);
   });
 });
 
