@@ -1,21 +1,24 @@
 import "server-only";
+import { requireUser } from "@/features/auth/session";
 import { sampleClientPortalData } from "./sampleData";
 import type { ClientPortalData } from "./types";
 
 // Integration boundary for the client portal (W5).
 //
-// The frontend (Utsab) only reads ClientPortalData. Loading it for the
-// signed-in user is the backend task (Binaya, W5 "Build client portal backend
-// and data fetching"):
+// Enforces requireUser() on every call so neither sample nor live portal data
+// can ever be returned to an unauthenticated request.
 //
-//   1. const user = await requireUser();   // features/auth/session.ts (PR #21)
+// When live Supabase queries are connected (W5-U2):
+//   1. const user = await requireUser();
 //   2. query enquiries, consultation_requests, saved_resources (+ resources)
 //      and profiles through the user's own Supabase session so RLS applies
 //   3. map the rows to the types in ./types.ts and return source: "live"
 //
-// Until then this returns sample data in local development (so the pages can
-// be built and reviewed) and an empty "unavailable" result everywhere else.
+// Until then this returns sample data in local development only (after session
+// verification) and an empty "unavailable" result everywhere else.
 export async function getClientPortalData(): Promise<ClientPortalData> {
+  await requireUser();
+
   if (process.env.NODE_ENV === "development") {
     return sampleClientPortalData;
   }

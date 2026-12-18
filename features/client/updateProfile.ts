@@ -1,5 +1,6 @@
 "use server";
 
+import { requireUser } from "@/features/auth/session";
 import { readProfile, validateProfile, type ProfileErrors, type ProfileValues } from "./profileValidation";
 
 export type ProfileResult =
@@ -9,13 +10,15 @@ export type ProfileResult =
   | { status: "error"; values: ProfileValues }
   | { status: "saved"; values: ProfileValues };
 
-// Server Action behind the Profile & Settings form. Re-validates every field.
+// Server Action behind the Profile & Settings form. Verifies the user's
+// session before reading or processing profile input.
 //
-// Saving is backend work (Binaya, W5): call requireUser() (PR #21), then
-// update public.profiles for that user id through the user's own Supabase
-// session, trimming values and storing an empty organisation as NULL. Never
-// let this action change role or email. Until then it reports "unavailable".
+// Persistence (W5-U3): update public.profiles for the verified user id through
+// the user's own Supabase session, trimming values and storing an empty
+// organisation as NULL. Never let this action change role or email.
 export async function updateProfile(_previous: ProfileResult, formData: FormData): Promise<ProfileResult> {
+  await requireUser();
+
   const values = readProfile(formData);
   const errors = validateProfile(values);
   if (Object.keys(errors).length > 0) {

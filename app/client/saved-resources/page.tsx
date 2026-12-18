@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import SavedResourcesList from "@/components/client/SavedResourcesList";
 import ClientPortalShell, { ClientPortalLoading } from "@/components/client/ClientPortalShell";
+import { requireUser } from "@/features/auth/session";
 import { getClientPortalData } from "@/features/client/portalData";
 
 export const metadata: Metadata = {
@@ -9,8 +10,8 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-// Saved Resources (W5, Utsab). Protected by the auth proxy and requireUser() from PR #21;
-// getClientPortalData() is where the signed-in user's data is loaded.
+// Saved Resources (W5, Utsab). Both the page and getClientPortalData() call
+// requireUser() inside the Suspense boundary.
 export default function ClientSavedResourcesPage() {
   return (
     <ClientPortalShell title="Saved Resources" description="Resources you have saved for later.">
@@ -22,6 +23,7 @@ export default function ClientSavedResourcesPage() {
 }
 
 async function SavedResourcesContent() {
+  await requireUser();
   const data = await getClientPortalData();
   return <SavedResourcesList resources={data.savedResources} />;
 }

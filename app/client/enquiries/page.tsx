@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import EnquiriesList from "@/components/client/EnquiriesList";
 import ClientPortalShell, { ClientPortalLoading } from "@/components/client/ClientPortalShell";
+import { requireUser } from "@/features/auth/session";
 import { getClientPortalData } from "@/features/client/portalData";
 
 export const metadata: Metadata = {
@@ -9,8 +10,8 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-// My Enquiries (W5, Utsab). Protected by the auth proxy and requireUser() from PR #21;
-// getClientPortalData() is where the signed-in user's data is loaded.
+// My Enquiries (W5, Utsab). Both the page and getClientPortalData() call
+// requireUser() inside the Suspense boundary.
 export default function ClientEnquiriesPage() {
   return (
     <ClientPortalShell title="My Enquiries" description="Track the enquiries you have sent us and their current status.">
@@ -22,6 +23,7 @@ export default function ClientEnquiriesPage() {
 }
 
 async function EnquiriesContent() {
+  await requireUser();
   const data = await getClientPortalData();
   return <EnquiriesList enquiries={data.enquiries} />;
 }
