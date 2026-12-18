@@ -1,6 +1,7 @@
 import "server-only";
 
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { cache } from "react";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { resolveRole, type Role } from "./roles";
@@ -20,6 +21,14 @@ export type CurrentUser = { id: string; email: string | null; role: Role };
  * Memoised per request with React cache().
  */
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
+  // Wait for a real request before touching the session. cookies() alone is not
+  // enough: with partialPrefetching, the App Shell prefetch prerender resolves
+  // cookies(), and the Supabase SDK then reads Date.now() (session expiry
+  // check), which Cache Components rejects during any prerender. connection()
+  // keeps every prerender out of this function and, because it throws inside a
+  // "use cache" scope, also stops the verified user being cached across requests.
+  await connection();
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return null;
 
