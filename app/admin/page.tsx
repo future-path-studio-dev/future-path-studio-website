@@ -9,9 +9,9 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-// Placeholder admin area. Admin role resolution is blocked on the PR #17
-// database and RLS approval (see features/auth/roles.ts), so requireAdmin()
-// currently redirects every signed-in user to /client.
+// Placeholder admin area. requireAdmin() admits only users the database
+// reports as admins through public.is_admin() (see features/auth/roles.ts);
+// everyone else signed in is redirected to /client.
 export default function AdminPage() {
   return (
     <PortalShell>

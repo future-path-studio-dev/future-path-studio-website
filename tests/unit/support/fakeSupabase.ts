@@ -43,7 +43,10 @@ export function fakeSupabase() {
       error: null as unknown,
     })),
   };
-  return { auth };
+  // public.is_admin(). Resolves like PostgREST ({ data, error }); defaults to
+  // an ordinary client. `data` is unknown so tests can return unexpected values.
+  const rpc = vi.fn(async (_fn: 'is_admin') => ({ data: false as unknown, error: null as unknown }));
+  return { auth, rpc };
 }
 
 export type FakeSupabase = ReturnType<typeof fakeSupabase>;
