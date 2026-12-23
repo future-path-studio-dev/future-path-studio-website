@@ -1,3 +1,4 @@
+import { resolveRole } from '@/features/auth/roles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, confirmedUser, fakeSupabase, RedirectSignal, unconfirmedUser, type FakeSupabase } from '../support/fakeSupabase';
 
@@ -86,5 +87,40 @@ describe('requireAdmin', () => {
       error: null,
     });
     await expect(requireAdmin()).rejects.toThrow(new RedirectSignal('/client'));
+  });
+});
+
+describe('database role resolution security', () => {
+  it('recognises an admin role verified from the profiles table', async () => {
+    supabase.setProfileRole('admin');
+    expect((await getCurrentUser())?.role).toBe('admin');
+  });
+
+  it('looks up the profile using the authenticated user ID', async () => {
+    await getCurrentUser();
+    expect(supabase.getQueriedProfileId()).toBe(confirmedUser.id);
+  });
+
+  it('defaults to client when the profile is missing', async () => {
+    supabase.setProfileRole(null);
+    expect((await getCurrentUser())?.role).toBe('client');
+  });
+
+  it('fails closed when the profiles database query returns an error', async () => {
+    supabase.setProfileError(new Error('database unavailable'));
+    expect((await getCurrentUser())?.role).toBe('client');
+  });
+
+  it('reflects an admin demotion on a subsequent database role resolution', async () => {
+    supabase.setProfileRole('admin');
+    expect(await resolveRole(confirmedUser.id)).toBe('admin');
+
+    supabase.setProfileRole('client');
+    expect(await resolveRole(confirmedUser.id)).toBe('client');
+  });
+
+  it('rejects an unexpected profile role', async () => {
+    supabase.setProfileRole('superadmin');
+    expect((await getCurrentUser())?.role).toBe('client');
   });
 });

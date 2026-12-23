@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import SignOutButton from "@/components/auth/SignOutButton";
@@ -23,6 +24,7 @@ export default function ClientPortalPage() {
 
 // Reads the session, so it streams in behind the Suspense boundary.
 async function ClientPortal() {
+await connection();
   const user = await requireUser();
   return (
     <>
