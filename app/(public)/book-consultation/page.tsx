@@ -10,7 +10,7 @@ export const metadata: Metadata = {
     "Request a consultation with The Future Path Studio. Choose a service and a preferred date and we will contact you to confirm a time.",
 };
 
-type SearchParams = PageProps<"/book-consultation">["searchParams"];
+type SearchParams = Promise<{ service?: string | string[] }>;
 
 // Reads the request (service in the URL, today's date), so it renders at
 // request time inside <Suspense>. The hero above stays in the static shell.
@@ -37,7 +37,7 @@ function BookingFallback() {
 
 // Consultation booking (W4, Utsab). /book-consultation?service=<slug>
 // preselects a service, e.g. from a service detail page.
-export default function BookConsultationPage({ searchParams }: PageProps<"/book-consultation">) {
+export default function BookConsultationPage({ searchParams }: { searchParams: SearchParams }) {
   return (
     <main>
       <section

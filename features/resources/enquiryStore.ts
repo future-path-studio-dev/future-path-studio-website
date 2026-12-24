@@ -1,9 +1,7 @@
-// Integration boundary for resource enquiries (Figma 677:3129 → 677:3203).
-//
-// No backend exists yet (Supabase is issue #6), so getResourceEnquiryStore()
-// returns null and requestResourceEnquiry reports "unavailable". The UI then
-// shows an honest "not sent" message instead of the Figma "Enquiry Sent" state.
-// When the backend is ready, return a real store here. Nothing else needs to change.
+import "server-only";
+
+import { getSupabaseConfig } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type ResourceEnquiryRecord = {
   resourceSlug: string;
@@ -16,5 +14,19 @@ export interface ResourceEnquiryStore {
 }
 
 export function getResourceEnquiryStore(): ResourceEnquiryStore | null {
-  return null;
+  if (!getSupabaseConfig()) return null;
+
+  return {
+    async save(record) {
+      const supabase = await createSupabaseServerClient();
+      if (!supabase) throw new Error("Supabase is not configured.");
+
+      const { error } = await supabase.from("enquiries").insert({
+        source: "resource",
+        resource_slug: record.resourceSlug,
+      });
+
+      if (error) throw error;
+    },
+  };
 }
