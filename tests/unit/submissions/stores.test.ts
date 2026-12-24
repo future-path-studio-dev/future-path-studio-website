@@ -2,6 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   client: null as unknown,
+  configured: true,
+}));
+
+vi.mock('@/lib/supabase/config', () => ({
+  getSupabaseConfig: () => state.configured
+    ? { url: 'https://example.invalid', publishableKey: 'test-key' }
+    : null,
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -20,6 +27,7 @@ describe('submission stores', () => {
   let maybeSingle: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    state.configured = true;
     insert = vi.fn().mockResolvedValue({ error: null });
     maybeSingle = vi.fn().mockResolvedValue({
       data: { id: 'service-123' },
@@ -50,7 +58,7 @@ describe('submission stores', () => {
 
     expect(from).toHaveBeenCalledWith('enquiries');
     expect(insert).toHaveBeenCalledWith({
-      source: 'contact-page',
+      source: 'contact_page',
       first_name: 'Alex',
       last_name: 'Taylor',
       email: 'alex@example.com',
@@ -148,7 +156,17 @@ describe('submission stores', () => {
     ).rejects.toThrow('Database insert failed');
   });
 
-  it('reports missing Supabase configuration', async () => {
+  it('returns no submission stores without Supabase configuration', () => {
+    state.configured = false;
+
+    expect(getEnquiryStore()).toBeNull();
+    expect(getConsultationStore()).toBeNull();
+    expect(getResourceEnquiryStore()).toBeNull();
+
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it('fails safely when the configured client is unavailable', async () => {
     state.client = null;
 
     const store = getEnquiryStore();

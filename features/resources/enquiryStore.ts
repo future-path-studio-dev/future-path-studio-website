@@ -1,5 +1,6 @@
 import "server-only";
 
+import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type ResourceEnquiryRecord = {
@@ -13,6 +14,8 @@ export interface ResourceEnquiryStore {
 }
 
 export function getResourceEnquiryStore(): ResourceEnquiryStore | null {
+  if (!getSupabaseConfig()) return null;
+
   return {
     async save(record) {
       const supabase = await createSupabaseServerClient();

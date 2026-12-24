@@ -1,5 +1,6 @@
 import "server-only";
 
+import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type ConsultationRecord = {
@@ -17,6 +18,8 @@ export interface ConsultationStore {
 }
 
 export function getConsultationStore(): ConsultationStore | null {
+  if (!getSupabaseConfig()) return null;
+
   return {
     async save(request) {
       const supabase = await createSupabaseServerClient();
