@@ -8,6 +8,8 @@ import { idleResult, type ForgotResult } from "@/features/auth/types";
 import { validateEmail, validateForgot, type ForgotField, type ForgotValues } from "@/features/auth/validation";
 import AuthField from "./AuthField";
 import AuthNotice from "./AuthNotice";
+import ProtectionNotice, { protectionStatusText } from "./ProtectionNotice";
+import TurnstileField from "@/components/security/TurnstileField";
 import { primaryButtonClass } from "./styles";
 import { useAuthForm } from "./useAuthForm";
 
@@ -36,6 +38,8 @@ export default function ForgotPasswordForm() {
     ? "Sending reset link…"
     : form.errorCount > 0
       ? "Please correct 1 error in the form."
+      : protectionStatusText(result.status) !== null
+        ? protectionStatusText(result.status)
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
         : result.status === "error"
@@ -68,6 +72,8 @@ export default function ForgotPasswordForm() {
             </AuthNotice>
           ) : null}
 
+          <ProtectionNotice status={result.status} pending={pending} />
+
           <form action={formAction} onSubmit={form.onSubmit} noValidate className="contents">
             <AuthField
               id="forgot-email"
@@ -82,6 +88,7 @@ export default function ForgotPasswordForm() {
               error={form.errors.email}
               inputRef={form.register("email")}
             />
+            <TurnstileField action="reset" resetSignal={result} />
             <button type="submit" disabled={pending} className={primaryButtonClass}>
               {pending ? "Sending…" : "Send Reset Link"}
             </button>

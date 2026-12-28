@@ -17,6 +17,13 @@ function hasCode(error: AuthError, ...codes: string[]): boolean {
   return typeof error.code === "string" && codes.includes(error.code);
 }
 
+/** CAPTCHA and rate-limit refusals from Supabase Auth, or null for any other error. */
+function protectionOutcome(error: AuthError): "captcha_failed" | "rate_limited" | null {
+  if (hasCode(error, "captcha_failed")) return "captcha_failed";
+  if (hasCode(error, "over_request_rate_limit", "over_email_send_rate_limit") || error.status === 429) return "rate_limited";
+  return null;
+}
+
 /** Supabase answers an invalid, expired or used token with a 4xx status. */
 function isLinkRejection(error: AuthError): boolean {
   return typeof error.status === "number" && error.status >= 400 && error.status < 500;
@@ -30,9 +37,15 @@ async function revokeThisSession(client: SupabaseClient, label: string): Promise
 
 export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedClient: () => SupabaseClient): AuthProvider {
   return {
-    async signIn({ email, password }) {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    async signIn({ email, password, captchaToken }) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+        ...(captchaToken ? { options: { captchaToken } } : {}),
+      });
       if (error) {
+        const protection = protectionOutcome(error);
+        if (protection) return protection;
         if (hasCode(error, "invalid_credentials") || (error.status === 400 && /invalid login credentials/i.test(error.message))) {
           return "invalid_credentials";
         }
@@ -48,15 +61,17 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedCli
       return "success";
     },
 
-    async register({ firstName, lastName, email, password }) {
+    async register({ firstName, lastName, email, password, captchaToken }) {
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
         // user_metadata is editable by the user: use it for display names
         // only, never for roles or permissions.
-        options: { data: { first_name: firstName, last_name: lastName } },
+        options: { data: { first_name: firstName, last_name: lastName }, ...(captchaToken ? { captchaToken } : {}) },
       });
       if (error) {
+        const protection = protectionOutcome(error);
+        if (protection) return protection;
         if (hasCode(error, "user_already_exists", "email_exists")) return "email_in_use";
         if (hasCode(error, "weak_password")) return "weak_password";
         throw error;
@@ -72,9 +87,16 @@ export function createSupabaseAuthProvider(supabase: SupabaseClient, isolatedCli
       return "confirmation_required";
     },
 
-    async requestPasswordReset({ email }) {
-      const { error } = await supabase.auth.resetPasswordForEmail(email);
-      if (error) throw error;
+    async requestPasswordReset({ email, captchaToken }) {
+      const { error } = captchaToken
+        ? await supabase.auth.resetPasswordForEmail(email, { captchaToken })
+        : await supabase.auth.resetPasswordForEmail(email);
+      if (error) {
+        const protection = protectionOutcome(error);
+        if (protection) return protection;
+        throw error;
+      }
+      return "sent";
     },
 
     async confirmEmail({ tokenHash }) {

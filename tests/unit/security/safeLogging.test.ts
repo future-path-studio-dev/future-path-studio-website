@@ -2,6 +2,10 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, type FakeSupabase } from '../support/fakeSupabase';
 
+// Abuse protection is tested in tests/unit/abuse; here it always allows.
+vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', gate: null }) }));
+
+
 // Every Server Action, the session check and the proxy log failures without
 // messages, emails, URLs or tokens (lib/errorSummary.ts).
 

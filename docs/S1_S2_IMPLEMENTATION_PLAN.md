@@ -1,9 +1,16 @@
 # S1 CAPTCHA and S2 distributed rate limiting — implementation plan
 
-**Status: PLAN ONLY, awaiting approval.** Nothing here is implemented or active.
+**Status: implemented LOCALLY on branch `feature/w6-binaya-abuse-protection` (29 December 2026), awaiting approval.** Not merged, not deployed, and no provider account exists.
+- The code fails closed in production builds until the providers are configured (§4.5), so it must not be merged before step 2 of §7.
+- **Important addition:** application-level protection alone can be bypassed through the Supabase REST API. See [PUBLIC_SUBMISSION_SECURITY.md](PUBLIC_SUBMISSION_SECURITY.md) for the reproduction and the database submission gate.
 
 - No provider account exists, no credential has been created, and no Supabase setting has been changed.
-- The code base contains no CAPTCHA widget and no rate limiter, inactive or otherwise. Both arrive together with their accounts, so no control ever ships switched off.
+- Implementation map:
+  - `features/abuse/` (guard, Turnstile verifier, Upstash REST limiter, trusted IP, HMAC keys, config);
+  - `components/security/TurnstileField.tsx`;
+  - `components/auth/ProtectionNotice.tsx`;
+  - `tests/unit/abuse/` (42 tests).
+- **Deviation from this plan:** the limiter uses the Upstash REST API directly (fixed window, atomic `/multi-exec`), not the `@upstash/ratelimit` SDK. That avoids a new dependency and the SDK's allow-on-timeout default.
 
 Prepared 28 December 2026 by Binaya. Provider facts were checked against the official documentation on that date; links are in §9. Re-check prices and limits before approval.
 
@@ -117,7 +124,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 | --- | --- | --- | --- |
 | Sign-in | 10 / 15 min | 5 / 15 min | Failed and successful attempts both count |
 | Register | 5 / hour | — | |
-| Forgot password | 5 / hour | 3 / hour | Neutral confirmation stays identical when limited (no enumeration); the email is simply not requested |
+| Forgot password | 5 / hour | 3 / hour | When limited, "Too many attempts" is shown. That reveals nothing about which accounts exist, because attempts are counted for every address |
 | Confirm email / reset password submit | 10 / 15 min | — | |
 | Contact enquiry | 5 / hour | — | |
 | Booking | 5 / hour | — | |

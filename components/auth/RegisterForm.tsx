@@ -15,6 +15,8 @@ import {
 import AuthCheckbox from "./AuthCheckbox";
 import AuthField from "./AuthField";
 import AuthNotice from "./AuthNotice";
+import ProtectionNotice, { protectionStatusText } from "./ProtectionNotice";
+import TurnstileField from "@/components/security/TurnstileField";
 import AuthSuccess from "./AuthSuccess";
 import { primaryButtonClass } from "./styles";
 import { useAuthForm } from "./useAuthForm";
@@ -62,6 +64,8 @@ export default function RegisterForm() {
     ? "Registering…"
     : form.errorCount > 0
       ? `Please correct ${form.errorCount === 1 ? "1 error" : `${form.errorCount} errors`} in the form.`
+      : protectionStatusText(result.status) !== null
+        ? protectionStatusText(result.status)
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
         : result.status === "rejected"
@@ -96,6 +100,8 @@ export default function RegisterForm() {
         </AuthNotice>
       ) : null}
 
+      <ProtectionNotice status={result.status} pending={pending} />
+
       <form action={formAction} onSubmit={form.onSubmit} noValidate className="contents">
         <AuthField id="register-first-name" name="firstName" label="First name" placeholder="Your first name" autoComplete="given-name" maxLength={80} {...text("firstName")} />
         <AuthField id="register-last-name" name="lastName" label="Last name" placeholder="Your last name" autoComplete="family-name" maxLength={80} {...text("lastName")} />
@@ -123,6 +129,7 @@ export default function RegisterForm() {
               {form.errors.terms}
             </p>
           ) : null}
+          <TurnstileField action="register" resetSignal={result} />
           <button type="submit" disabled={pending || !form.values.terms} className={primaryButtonClass}>
             {pending ? "Registering…" : "Register"}
           </button>

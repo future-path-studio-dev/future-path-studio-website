@@ -10,6 +10,10 @@ export type AuthResult<F extends string, Extra extends string = never> =
   | { status: "rejected" }
   | { status: "error" }
   | { status: "success" }
+  /** Too many attempts from this connection or for this account (S2). */
+  | { status: "rate_limited" }
+  /** The CAPTCHA was missing, expired or rejected (S1). */
+  | { status: "captcha_failed" }
   | { status: Extra };
 
 /** "unconfirmed": correct credentials, but the email address is not confirmed yet. */
@@ -25,7 +29,12 @@ export type ForgotResult = AuthResult<ForgotField>;
  */
 export type ResetResult = AuthResult<ResetField, "expired" | "password_rejected" | "success_sessions_active">;
 /** Email confirmation succeeds by redirecting to /auth/confirmed. */
-export type ConfirmResult = { status: "idle" } | { status: "invalid_link" } | { status: "unavailable" } | { status: "error" };
+export type ConfirmResult =
+  | { status: "idle" }
+  | { status: "invalid_link" }
+  | { status: "unavailable" }
+  | { status: "error" }
+  | { status: "rate_limited" };
 export type SignOutResult = { status: "idle" } | { status: "unavailable" } | { status: "error" };
 
 export const idleResult = { status: "idle" } as const;

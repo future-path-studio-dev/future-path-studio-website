@@ -8,6 +8,8 @@ import { idleResult, type LoginResult } from "@/features/auth/types";
 import { loginFields, validateLogin, validateLoginField, type LoginField, type LoginValues } from "@/features/auth/validation";
 import AuthField from "./AuthField";
 import AuthNotice from "./AuthNotice";
+import ProtectionNotice, { protectionStatusText } from "./ProtectionNotice";
+import TurnstileField from "@/components/security/TurnstileField";
 import AuthSuccess from "./AuthSuccess";
 import { primaryButtonClass } from "./styles";
 import { useAuthForm } from "./useAuthForm";
@@ -40,6 +42,8 @@ export default function LoginForm() {
     ? "Logging in…"
     : form.errorCount > 0
       ? `Please correct ${form.errorCount === 1 ? "1 error" : `${form.errorCount} errors`} in the form.`
+      : protectionStatusText(result.status) !== null
+        ? protectionStatusText(result.status)
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
         : result.status === "unconfirmed"
@@ -72,6 +76,8 @@ export default function LoginForm() {
           {unavailableMessage.body}
         </AuthNotice>
       ) : null}
+
+      <ProtectionNotice status={result.status} pending={pending} />
 
       <form action={formAction} onSubmit={form.onSubmit} noValidate className="contents">
         <AuthField
@@ -113,6 +119,8 @@ export default function LoginForm() {
             Forgot password?
           </Link>
         </div>
+
+        <TurnstileField action="login" resetSignal={result} />
 
         <button type="submit" disabled={pending} className={primaryButtonClass}>
           {pending ? "Logging in…" : "Login"}
