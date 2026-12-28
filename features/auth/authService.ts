@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { errorSummary } from "@/lib/errorSummary";
 import { getAuthProvider } from "./provider";
 import { readTokenHash } from "./emailLinks";
 import type { ConfirmResult, ForgotResult, LoginResult, RegisterResult, ResetResult, SignOutResult } from "./types";
@@ -19,7 +20,8 @@ import {
 // Server Actions behind the auth forms. Each one re-validates the input
 // (browser checks are only a convenience) and reports success only when the
 // authentication provider confirms it. Errors are logged on the server and
-// shown to the user as a generic message.
+// shown to the user as a generic message. Logs carry the error name, code and
+// status only (lib/errorSummary.ts), never messages, emails or tokens.
 
 export async function signIn(_previous: LoginResult, formData: FormData): Promise<LoginResult> {
   const values = readLogin(formData);
@@ -35,7 +37,7 @@ export async function signIn(_previous: LoginResult, formData: FormData): Promis
     if (outcome === "email_not_confirmed") return { status: "unconfirmed" };
     return { status: "rejected" };
   } catch (error) {
-    console.error("Sign-in failed", error);
+    console.error("Sign-in failed", errorSummary(error));
     return { status: "error" };
   }
 }
@@ -66,7 +68,7 @@ export async function register(_previous: RegisterResult, formData: FormData): P
         return { status: "rejected" };
     }
   } catch (error) {
-    console.error("Registration failed", error);
+    console.error("Registration failed", errorSummary(error));
     return { status: "error" };
   }
 }
@@ -83,7 +85,7 @@ export async function requestPasswordReset(_previous: ForgotResult, formData: Fo
     await provider.requestPasswordReset({ email: values.email.trim() });
     return { status: "success" };
   } catch (error) {
-    console.error("Password reset request failed", error);
+    console.error("Password reset request failed", errorSummary(error));
     return { status: "error" };
   }
 }
@@ -102,7 +104,7 @@ export async function confirmEmail(_previous: ConfirmResult, formData: FormData)
   try {
     outcome = await provider.confirmEmail({ tokenHash });
   } catch (error) {
-    console.error("Email confirmation failed", error instanceof Error ? error.name : "unknown");
+    console.error("Email confirmation failed", errorSummary(error));
     return { status: "error" };
   }
   if (outcome === "invalid_link") return { status: "invalid_link" };
@@ -138,7 +140,7 @@ export async function resetPassword(_previous: ResetResult, formData: FormData):
         return { status: "expired" };
     }
   } catch (error) {
-    console.error("Password reset failed", error instanceof Error ? error.name : "unknown");
+    console.error("Password reset failed", errorSummary(error));
     return { status: "error" };
   }
 }
@@ -150,7 +152,7 @@ export async function signOut(): Promise<SignOutResult> {
   try {
     await provider.signOut();
   } catch (error) {
-    console.error("Sign-out failed", error);
+    console.error("Sign-out failed", errorSummary(error));
     return { status: "error" };
   }
   // redirect() throws, so it must stay outside the try/catch.

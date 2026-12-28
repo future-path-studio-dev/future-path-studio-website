@@ -3,10 +3,12 @@ import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseConfig } from "./config";
 
-// Supabase client for Client Components (for example, listening to auth state
-// changes or reading public data with RLS). Authentication itself runs through
-// the Server Actions in features/auth/authService.ts, and authorisation must
-// always be checked on the server; never rely on this client for access control.
+// Supabase client for Client Components, for public data only. The session
+// cookies are HttpOnly (S3, ./cookies.ts), so this client never sees the
+// signed-in user: it always acts as an anonymous visitor. Authentication runs
+// through the Server Actions in features/auth/authService.ts, and anything that
+// needs the user or a role must run on the server. Nothing imports this client
+// at present.
 //
 // createBrowserClient returns a singleton in the browser.
 export function createSupabaseBrowserClient(): SupabaseClient | null {

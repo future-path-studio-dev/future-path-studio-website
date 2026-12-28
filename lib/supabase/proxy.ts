@@ -1,6 +1,8 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseConfig } from "./config";
+import { sessionCookieOptions } from "./cookies";
+import { errorSummary } from "@/lib/errorSummary";
 
 // Paths that require a signed-in user. The proxy check is only an optimistic
 // redirect for a fast response. Every protected page, Server Action and data
@@ -25,6 +27,8 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(config.url, config.publishableKey, {
+    // Refreshed session cookies keep the same HttpOnly options (S3); see ./cookies.ts.
+    cookieOptions: sessionCookieOptions(),
     cookies: {
       getAll() {
         return request.cookies.getAll();
@@ -46,7 +50,7 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     const { data, error } = await supabase.auth.getClaims();
     authenticated = !error && Boolean(data?.claims?.sub);
   } catch (error) {
-    console.error("Session refresh failed", error);
+    console.error("Session refresh failed", errorSummary(error));
   }
 
   if (protectedPath && !authenticated) {

@@ -10,7 +10,7 @@ Branch `feature/w4-binaya-auth-integration`, based on `develop` at `15b8163`. Bu
 - the email confirmation step
 - session refresh and route guards
 
-It has **not** been run against the development Supabase project yet. Before real email testing, complete the [required setup](#required-supabase-setup-before-real-authentication-testing). **Admin authorisation** is database-backed through `public.is_admin()` ([S5](#administrator-authorisation-s5)). It is implemented and unit-tested, the hosted database prerequisites were verified read-only, and the hosted promotion and demotion test with a real account passed on `future-path-studio-dev` on 14 December 2026. Integration into `develop` is still pending.
+It has **not** been run against the development Supabase project yet. Before real email testing, complete the [required setup](#required-supabase-setup-before-real-authentication-testing). **Admin authorisation** is database-backed through `public.is_admin()` ([S5](#administrator-authorisation-s5)). It is implemented and unit-tested, the hosted database prerequisites were verified read-only, and the hosted promotion and demotion test with a real account passed on `future-path-studio-dev` on 14 December 2026. It was merged into `develop` through PR #36. Production security hardening (W5-B3: HttpOnly cookies, safe logging, headers, and the S1 and S2 designs) is in [SECURITY_HARDENING.md](SECURITY_HARDENING.md).
 
 ## Architecture
 
@@ -72,13 +72,14 @@ Protected page / Server Action / data function
   - A confirmation link someone else sends you can't log you into their account. You still have to log in with that account's password.
   - Confirmation revokes only the temporary session the verification created (`scope: "local"`). It does not sign the account out anywhere else.
   - A reset link only changes the password of the account it was issued for.
-- **Tokens are never logged or sent to other sites.** Errors are logged as error name, code or status only; tests assert this. Checked against a production build, the token pages:
+- **Tokens are never logged or sent to other sites.** Every failure is logged through `errorSummary()` (`lib/errorSummary.ts`) as error name, code and status only; `tests/unit/security/safeLogging.test.ts` asserts this for every auth log site (W5-B3). Checked against a production build, the token pages:
   - send `Referrer-Policy: no-referrer` plus a referrer meta tag
   - send `Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate`
   - reference no external origins
 
   The token appears only in that same-origin HTML (the hidden field and the page payload) and is never prerendered. It stays in the browser history like any emailed link; it's single-use and expires.
-- **No account enumeration.** Registration shows the same "Check your email" result whether or not the address exists, and Forgot Password always shows the same neutral confirmation.
+- **No account enumeration.** Registration shows the same "Check your email" result whether or not the address exists, and Forgot Password always shows the same neutral confirmation. This holds only while email confirmation is on: with it off, Supabase reports `email_in_use` and Register says so ([SECURITY_HARDENING.md](SECURITY_HARDENING.md) F7).
+- **HttpOnly session cookies** (S3, W5-B3). The server client and the proxy set `httpOnly`, `sameSite: "lax"`, `path: "/"`, and `secure` in production builds, so page JavaScript cannot read the tokens. The browser client therefore never sees the session.
 - **Roles come only from the database.** The admin role is read through `public.is_admin()` with the verified user's own session ([S5](#administrator-authorisation-s5)). `user_metadata` (user-editable), `app_metadata`, JWT claims and anything the browser sends are never used for roles.
 - **Fail closed.** With missing or invalid Supabase config, forms report "Account access is not available yet." and `/client` and `/admin` redirect to `/login`. If the Auth server can't be reached, the user is treated as signed out.
 - **Cache Components.** `createSupabaseServerClient()` always reads `cookies()` first, so protected content is never prerendered at build time. `getCurrentUser()` also awaits `connection()` first: with `partialPrefetching`, the App Shell prefetch prerender resolves `cookies()`, and the Supabase SDK's session expiry check (`Date.now()`) would then run inside a prerender, which Cache Components rejects. Session verification therefore only ever runs for a real request.
@@ -254,22 +255,22 @@ This branch doesn't touch production. Never put development keys in the Vercel P
 | `/reset-password` | New-password form, "Password updated" (other devices may take up to an hour to sign out), "Password updated, but we couldn't sign out your other devices automatically", "Reset link required", "Password not accepted" (new link needed) |
 | `/client`, `/admin` | Placeholder cards with Log out, until portal designs exist |
 
-## Tracked security requirements (open)
+## Tracked security requirements
 
-These must be resolved before production. None of them blocks development testing.
+Open items must be resolved before production. None of them blocks development testing. Status as of 21 December 2026 (W5-B3); details in [SECURITY_HARDENING.md](SECURITY_HARDENING.md).
 
 | # | Requirement | Owner / decision needed |
 | --- | --- | --- |
-| S1 | **CAPTCHA or equivalent abuse protection** (e.g. Cloudflare Turnstile through Supabase Attack Protection) on Login, Register and Forgot Password. Needs a widget in the forms and the token passed to `signInWithPassword`, `signUp` and `resetPasswordForEmail`. | Team: choose a provider |
-| S2 | **Rate limiting suited to server-side Supabase calls.** All auth requests reach Supabase from the server, so Supabase's per-IP limits see the server's IPs, not users'. That can let one attacker rate-limit everyone, or weaken brute-force limits. Options: CAPTCHA (S1), an app-level per-IP and per-email limiter in the Server Actions (needs a shared store such as Vercel KV or Upstash), and reviewing Supabase's rate-limit settings. | Team: choose a store and limits |
-| S3 | **JavaScript-readable session cookies.** `@supabase/ssr` sets `httpOnly: false` so the browser client can read the session, which means any XSS could steal tokens. All auth here is server-side, so `httpOnly: true` and `secure: true` could be set through `cookieOptions` on the server and proxy clients, but then the browser client can't use the session. | Team: decide whether any client-side Supabase use is needed |
-| S4 | **Node 22 compatibility.** CI uses Node 22. Lockfile and checks were only verified locally on Node 25 / npm 11. The first CI run, or a local Node 22, must pass `npm ci` and the full check sequence. | Before merge |
-| S5 | **Database-backed admin roles.** **Implemented and verified on hosted dev; integration into `develop` pending.** `resolveRole()` calls `public.is_admin()` with the verified user's session. On 14 December 2026 the 14 read-only database checks passed, and the [hosted administrator test](#hosted-administrator-test) passed: promotion granted `/admin`, and demotion revoked it on the next request without signing the user out. See [Administrator authorisation (S5)](#administrator-authorisation-s5) for results and remaining limitations. | Team: review and merge into `develop` |
+| S1 | **CAPTCHA or equivalent abuse protection** (e.g. Cloudflare Turnstile through Supabase Attack Protection) on Login, Register and Forgot Password. Needs a widget in the forms and the token passed to `signInWithPassword`, `signUp` and `resetPasswordForEmail`. | **Open.** Recommendation: Turnstile via Supabase Attack Protection ([SECURITY_HARDENING.md §3](SECURITY_HARDENING.md#s1-captcha-recommendation-only-nothing-activated)). Team/client: approve provider and account |
+| S2 | **Rate limiting suited to server-side Supabase calls.** All auth requests reach Supabase from the server, so Supabase's per-IP limits see the server's IPs, not users'. That can let one attacker rate-limit everyone, or weaken brute-force limits. Options: CAPTCHA (S1), an app-level per-IP and per-email limiter in the Server Actions (needs a shared store such as Vercel KV or Upstash), and reviewing Supabase's rate-limit settings. | **Open.** Design contract in [SECURITY_HARDENING.md §3](SECURITY_HARDENING.md#s2-distributed-rate-limiting-design-contract-only). Team/client: approve store, account and limits |
+| S3 | **JavaScript-readable session cookies.** `@supabase/ssr` sets `httpOnly: false` so the browser client can read the session, which means any XSS could steal tokens. All auth here is server-side, so `httpOnly: true` and `secure: true` could be set through `cookieOptions` on the server and proxy clients, but then the browser client can't use the session. | **Implemented in W5-B3** (`lib/supabase/cookies.ts`): no code uses a client-side session. Remaining: confirm flags once on a Vercel preview |
+| S4 | **Node 22 compatibility.** CI uses Node 22. | **Resolved locally.** `npm ci` and the full check sequence pass on Node 22.24.0 (21 December 2026). CI runs Node 22 on every PR |
+| S5 | **Database-backed admin roles.** **Implemented, verified on hosted dev, merged into `develop` (PR #36).** `resolveRole()` calls `public.is_admin()` with the verified user's session. On 14 December 2026 the 14 read-only database checks passed, and the [hosted administrator test](#hosted-administrator-test) passed: promotion granted `/admin`, and demotion revoked it on the next request without signing the user out. See [Administrator authorisation (S5)](#administrator-authorisation-s5) for results and remaining limitations. | **Done** |
 | S6 | **Real-project verification:** that `verifyOtp` accepts the PKCE-prefixed `{{ .TokenHash }}` for both templates in the dev project, and how quickly a session revoked by a password reset is rejected by `getUser()`, given that access tokens stay valid until they expire. **Earlier manual observation (Week 4, not repeated during W5-B1):** after the password was reset in the normal browser, a signed-in Incognito browser session was redirected to `/login`. This does not prove that all previously issued database access tokens are invalidated at once; direct database calls with an unexpired token are still assumed possible until it expires. Use the [checklist](#real-development-project-test-checklist) for the remaining items. | First real test |
 
 ## Administrator authorisation (S5)
 
-**Status: implemented and verified on hosted dev; integration into `develop` pending.** The unit tests, the 14 read-only hosted database checks and the [hosted administrator test](#hosted-administrator-test) (14 December 2026) all pass. The [limitations](#remaining-test-limitations) below were not covered.
+**Status: implemented, verified on hosted dev, and merged into `develop` (PR #36).** The unit tests, the 14 read-only hosted database checks and the [hosted administrator test](#hosted-administrator-test) (14 December 2026) all pass. The [limitations](#remaining-test-limitations) below were not covered.
 
 ### Architecture
 

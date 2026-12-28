@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { cache } from "react";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { errorSummary } from "@/lib/errorSummary";
 import { resolveRole, type Role } from "./roles";
 
 // Data Access Layer for authentication. Every protected page, Server Action
@@ -42,7 +43,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     // Only verified, confirmed users reach the role check.
     return { id: data.user.id, email: data.user.email ?? null, role: await resolveRole(supabase) };
   } catch (error) {
-    console.error("Session verification failed", error);
+    console.error("Session verification failed", errorSummary(error));
     return null;
   }
 });
