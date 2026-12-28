@@ -130,7 +130,7 @@ describe('updateProfile server action auth guard', () => {
     });
   });
 
-  it('returns unavailable for valid submissions when signed in before DB persistence is wired', async () => {
+  it('never reports success when the database write cannot run', async () => {
     const validForm = new FormData();
     validForm.set('firstName', 'Alex');
     validForm.set('lastName', 'Taylor');
@@ -139,8 +139,8 @@ describe('updateProfile server action auth guard', () => {
     validForm.set('email', 'spoof@example.com');
 
     const result = await updateProfile({ status: 'idle' }, validForm);
-    expect(result).toEqual({
-      status: 'unavailable',
+    expect(result).toMatchObject({
+      status: 'error',
       values: { firstName: 'Alex', lastName: 'Taylor', organisation: 'Example Institute' },
     });
   });

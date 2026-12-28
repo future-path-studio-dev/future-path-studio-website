@@ -38,7 +38,13 @@ All pages read one object from `getClientPortalData()` in `features/client/porta
 - **Unpublished saved item:** RLS returns the saved row with a null embedded resource, so the list shows a neutral "This resource is no longer available" entry with no title, slug, category or link.
 - **Demo data:** sample fixtures are only returned when `NODE_ENV=development` **and** `PORTAL_DEMO_MODE=true`; the portal shows a visible "Demo data" notice. Preview and production builds always query live rows.
 
-**Profile form (W5-U3, pending on this branch):** `features/client/updateProfile.ts` calls `requireUser()` before reading or validating `FormData`, validates the fields, and currently returns `unavailable`. W5-U3 wires the own-row update and must never change `role` or `email`. Email is read-only in the UI.
+## Profile saving and saved resources (W5-U3)
+
+- **Profile form:** `features/client/updateProfile.ts` calls `requireUser()` before reading or validating `FormData`. It updates only the caller's own `profiles` row through their cookie client, sending `first_name`, `last_name` and `organisation` only (empty organisation → `NULL`). `email`, `role` and `id` are never sent and the email field stays read-only. It treats zero updated rows as an error, reports `saved` only after the database acknowledges a row, logs error codes only, and calls `revalidatePath("/client/profile")` only on success.
+- **Save action:** `features/client/savedResources.ts` resolves a published resource from the slug (until Binaya's shared catalogue resolver in `features/catalogue/public.ts` lands, it queries `resources` with the same published-only rule) and inserts only `{ resource_id }`; `user_id` defaults to `auth.uid()`. A duplicate save (`23505`) returns `already_saved`, a missing/unpublished resource returns `not_found`, and `42501` is treated as signed out. Guests get a login prompt and no write.
+- **Remove action:** `removeSavedResource(id)` deletes by saved-row id only (never by slug) and reports `removed` only when a row was deleted; another user's id matches no row and returns `not_found`. Unpublished saved items can still be removed.
+- **UI:** `components/resources/SaveResourceButton.tsx` is wired on the public resource detail page with pending, success, login prompt and error states. `components/client/RemoveSavedResourceButton.tsx`, used in `SavedResourcesList`, shows pending and error states and refreshes the list only after a confirmed delete.
+- **Tests:** `tests/unit/client/clientPortalData.test.ts` covers live reads, ownership filters and per-section unavailable states; `tests/unit/client/clientMutations.test.ts` covers profile updates, save/remove, forged fields, idempotency and zero-row handling.
 
 ## Portal layout and wiring (after PR #21)
 

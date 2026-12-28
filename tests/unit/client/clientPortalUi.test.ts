@@ -10,6 +10,7 @@ let mockedActionState: [ProfileResult, () => void, boolean] = [{ status: 'idle' 
 
 vi.mock('next/navigation', () => ({
   usePathname: () => currentPathname,
+  useRouter: () => ({ refresh: () => {} }),
 }));
 
 vi.mock('react', async () => {

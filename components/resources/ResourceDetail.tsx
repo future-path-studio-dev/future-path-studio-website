@@ -1,6 +1,7 @@
 import Link from "next/link";
 import ImageSlot from "@/components/resources/ImageSlot";
 import ResourcesBreadcrumb from "@/components/resources/ResourcesBreadcrumb";
+import SaveResourceButton from "@/components/resources/SaveResourceButton";
 import { getResourceCategory, howToAccess, type Resource } from "@/features/resources/resources";
 
 // Figma detail frames 509:2595 and 511:2625 (desktop), 678:3594 and 678:3669 (mobile).
@@ -23,9 +24,12 @@ export default function ResourceDetail({ resource }: { resource: Resource }) {
           <Link href="/resources" className="text-sm/[normal] font-medium whitespace-pre text-brand-secondary hover:underline">
             {backLink}
           </Link>
-          <p className="text-xs/[normal] font-semibold tracking-[1px] text-brand-secondary uppercase">
-            Resource · {category?.label}
-          </p>
+          <div className="flex w-full flex-wrap items-center justify-between gap-3">
+            <p className="text-xs/[normal] font-semibold tracking-[1px] text-brand-secondary uppercase">
+              Resource · {category?.label}
+            </p>
+            <SaveResourceButton resourceSlug={resource.slug} resourceTitle={resource.title} />
+          </div>
           <h1 className="text-[26px]/8 font-bold text-foreground min-[900px]:text-[40px]/[normal]">{resource.title}</h1>
           <p className="text-[15px]/[23px] text-muted min-[900px]:text-lg/7">{resource.summary}</p>
 
