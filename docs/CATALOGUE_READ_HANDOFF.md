@@ -1,6 +1,6 @@
 # Catalogue read layer — team handoff (W5-B2)
 
-**Owner:** Binaya. **Reviewer:** Regan. **Branch:** `feature/w5-binaya-catalogue-read`, based on `develop` at `9d484c3`.
+**Owner:** Binaya. **Reviewer:** Regan. **Branch:** `feature/w5-binaya-catalogue-read`, rebased on `develop` at `c93a6de` (28 December 2026).
 
 The authoritative rules are in `docs/DATA_CONTRACT.md`, added by PR #37 (open at the time of writing; read it on that branch until it merges). This document covers only how to use the code on this branch.
 
@@ -110,9 +110,29 @@ async function ResourcesSection() {
 - Read the item inside `<Suspense>`, then:
   - `not_found` → `notFound()`
   - `unavailable` → the unavailable state, **not** a 404
-- **Status code finding:** inside `<Suspense>`, `notFound()` produces the 404 page with `<meta name="robots" content="noindex">`, but the HTTP status is **200**, because the response has already started streaming.
-  - Missing and unpublished slugs give identical responses; this was checked, and no title leaks.
-  - Today's static detail pages return a true 404 for unknown slugs. This change needs Regan's acceptance (contract §14, item 8).
+- **HTTP 404 for missing and unpublished records: use the proxy check** (`features/catalogue/routeCheck.ts`).
+  - **Why the page alone can't do it.** With Cache Components, the static shell starts a 200 response before any request-time code runs. `notFound()` inside the page then renders the not-found UI with `noindex`, but the status stays **200**. Next 16's documentation says to return a request-time 404 from Proxy (`node_modules/next/dist/docs/01-app/02-guides/streaming.md`, "The HTTP contract").
+  - **How.** `checkCatalogueRoute(pathname)` does one indexed, published-only lookup with no retries and a 1.5 s timeout. It answers:
+    - `"published"`: render the page;
+    - `"missing"`: answer 404;
+    - `"unknown"`: the database could not answer, so render the page, which shows its unavailable state. An outage is **never** turned into a 404;
+    - `null`: not a catalogue detail path.
+  - **Wiring (Binaya, in the same PR as your page switch, because `proxy.ts` is shared).** Add `"/resources/:slug"` and `"/services/:slug"` to the matcher, then put this at the top of `proxy()`:
+
+    ```ts
+    const catalogue = await checkCatalogueRoute(request.nextUrl.pathname);
+    if (catalogue === "missing") return NextResponse.rewrite(new URL("/__catalogue-not-found", request.url), { status: 404 });
+    if (catalogue !== null) return NextResponse.next();   // catalogue pages need no session refresh
+    ```
+
+    It must land together with the page switch to `getPublished*`. Until then, the pages render static content, and a database-driven 404 would disagree with what they show.
+  - **Verified on 28 December 2026** in a disposable combined build: `next start` against real PostgREST 16.8 and PostgreSQL 17.12.
+    - A published slug returned 200 with its `<h1>`.
+    - Unknown, unpublished, uppercase, encoded-slash and malformed slugs returned **404** with the site's not-found page and `noindex`.
+    - Republishing returned 200 on the next request.
+    - With the database hanging, the page rendered after about 1.5 s with status 200. With the database down, it rendered immediately.
+    - `/resources`, `/` and `/login` were unaffected, and the security headers were present on the 404s.
+  - **What stays the same in your page.** Still call `notFound()` on `not_found`. It covers a record unpublished between the proxy check and the render (200 + `noindex` for that one race) and any request that bypasses the matcher.
 - `generateMetadata` must not reveal unpublished titles. Use `getPublished*` and fall back to a generic title when the result is not `ok`.
 
 **Booking service options:**
@@ -190,21 +210,26 @@ async function ResourcesSection() {
 ## 5. For Regan: verification
 
 **Files:**
-- `features/catalogue/{types,mapping,order,public}.ts`
+- `features/catalogue/{types,mapping,order,public,routeCheck}.ts`
 - `tests/unit/catalogue/mapping.test.ts`: validation, mapping, sections, ordering.
 - `tests/unit/catalogue/public.test.ts`: the six functions through the **real supabase-js query builder**, with a fake PostgREST in place of `fetch`. The fake applies the `eq` filters it receives, so a missing `is_published` filter leaks the unpublished fixtures and fails the tests. `next/headers` throws, so any cookie access fails.
+
+- `tests/unit/catalogue/routeCheck.test.ts`: the proxy 404 check (paths, minimal query, no cookies, no retries, timeout, never 404 on failure).
 
 **Run:** `npx vitest run tests/unit/catalogue`.
 
 **Mutation checks done:** each of these deliberate breaks was caught by the tests.
-- removing the `is_published` filter;
+- removing the `is_published` filter (in the reads and in the route check);
 - skipping invalid rows instead of failing;
-- using the cookie client.
+- using the cookie client;
+- re-enabling retries in the route check;
+- turning a route-check failure or missing configuration into a 404.
 
 **Local integration (not repeatable from the repository alone).** Real supabase-js, then real PostgREST 16.8, then PostgreSQL 17.12:
 - **Database:** `develop` migrations, then PR #37's migration and seed, with the repository's RLS (anon role, JWT signed locally).
 - **Two starting states:** a fresh database, and one in hosted dev's current state.
-- **Result:** 13/13 in each, plus `rls_policies.test.sql` 127/127 and `reconcile_resources.test.sql` 34/34.
+- **Result:** 13/13 in each, plus `rls_policies.test.sql` 127/127 and `reconcile_resources.test.sql` 34/34 (21 December 2026).
+- **Repeated on 28 December 2026** on a combined checkout: `develop` `c93a6de` plus PR #37, this branch and the security branch. Results: 12/12 integration tests in both starting states, 127/127 and 34/34, a second seed run inserting nothing, and an unchanged privilege snapshot (all nine sections).
 
 A local Next production build with temporary probe pages (not committed) confirmed:
 - builds succeed with and without the Supabase env, with **0** database requests during the build;
@@ -216,7 +241,7 @@ A local Next production build with temporary probe pages (not committed) confirm
 |---|---|
 | 6. Public lists are published-only, also for an admin session | Met by construction: no session is used, and the filter is explicit |
 | 7. The six services keep their copy, order and detail; a database-only service renders without rich blocks | Met at the data layer. Rendering is Utsab's |
-| 8. Missing and unpublished slugs give identical results; failure shows the unavailable state | Met. HTTP status is 200 + `noindex` when streamed (see §2): needs acceptance |
+| 8. Missing and unpublished slugs give identical results; failure shows the unavailable state | Met at the data layer. A true HTTP 404 needs the proxy wiring in §2, verified in a local combined build. Without it, the status is 200 + `noindex` |
 | 9. Invalid data gives `unavailable` / `invalid_data`, never a shorter list | Met |
 | 10. Deterministic order | Met |
 
@@ -225,7 +250,8 @@ A local Next production build with temporary probe pages (not committed) confirm
 - Hosted PostgREST and Supabase gateway behaviour is not exercised.
 - PostgREST 16.8 locally; the hosted version may differ.
 - Pages are not wired yet (Utsab).
-- The HTTP status of streamed not-found pages (above).
+- True 404s depend on the proxy wiring landing with the page switch (§2).
+- Hosted dev has **0 published services** (Prokash's 25 December report, PR #44). `listPublishedServices()` will return an empty list there until PR #37's seed is applied with approval.
 
 **Integration order:**
 1. PR #37: migration, contract.
