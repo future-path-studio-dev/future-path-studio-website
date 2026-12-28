@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import ProfileForm from "@/components/client/ProfileForm";
 import ClientPortalShell, { ClientPortalLoading } from "@/components/client/ClientPortalShell";
+import { DemoDataNotice, UnavailableState } from "@/components/client/PortalUi";
 import { requireUser } from "@/features/auth/session";
 import { getClientPortalData } from "@/features/client/portalData";
 
@@ -25,5 +26,14 @@ export default function ClientProfilePage() {
 async function ProfileContent() {
   await requireUser();
   const data = await getClientPortalData();
-  return <ProfileForm profile={data.profile} />;
+  return (
+    <>
+      {data.source === "sample" ? <DemoDataNotice /> : null}
+      {data.profile.status === "unavailable" ? (
+        <UnavailableState what="Profile details" />
+      ) : (
+        <ProfileForm profile={data.profile.data} />
+      )}
+    </>
+  );
 }

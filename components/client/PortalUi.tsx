@@ -57,3 +57,24 @@ export function EmptyState({
     </PortalCard>
   );
 }
+
+/** Shown when a portal read failed, so a failed load is never shown as empty. */
+export function UnavailableState({ what }: { what: string }) {
+  return (
+    <PortalCard className="flex flex-col items-center gap-3 py-10 text-center">
+      <h2 className="text-lg/[normal] font-semibold text-foreground">{what} are temporarily unavailable</h2>
+      <p className="max-w-[440px] text-sm/[22px] text-muted">
+        We couldn’t load this right now. Please refresh the page or try again shortly.
+      </p>
+    </PortalCard>
+  );
+}
+
+/** Visible label for local demo fixtures (never shown for live data). */
+export function DemoDataNotice() {
+  return (
+    <p className="rounded-fps-medium border border-[#efdcb4] bg-[#fbf2e3] px-4 py-3 text-sm/[22px] text-foreground">
+      <strong className="font-semibold">Demo data.</strong> This is sample content for local development, not a real account.
+    </p>
+  );
+}

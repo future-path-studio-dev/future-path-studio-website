@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import SavedResourcesList from "@/components/client/SavedResourcesList";
 import ClientPortalShell, { ClientPortalLoading } from "@/components/client/ClientPortalShell";
+import { DemoDataNotice, UnavailableState } from "@/components/client/PortalUi";
 import { requireUser } from "@/features/auth/session";
 import { getClientPortalData } from "@/features/client/portalData";
 
@@ -25,5 +26,14 @@ export default function ClientSavedResourcesPage() {
 async function SavedResourcesContent() {
   await requireUser();
   const data = await getClientPortalData();
-  return <SavedResourcesList resources={data.savedResources} />;
+  return (
+    <>
+      {data.source === "sample" ? <DemoDataNotice /> : null}
+      {data.savedResources.status === "unavailable" ? (
+        <UnavailableState what="Saved resources" />
+      ) : (
+        <SavedResourcesList resources={data.savedResources.data} />
+      )}
+    </>
+  );
 }

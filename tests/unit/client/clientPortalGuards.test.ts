@@ -82,27 +82,29 @@ describe('getClientPortalData server auth guard', () => {
     await expect(getClientPortalData()).rejects.toThrow(new RedirectSignal('/login'));
   });
 
-  it('returns sample data only in development after session verification', async () => {
+  it('returns sample data only in explicit local demo mode after session verification', async () => {
     vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('PORTAL_DEMO_MODE', 'true');
     const data = await getClientPortalData();
 
     expect(supabase.auth.getUser).toHaveBeenCalledTimes(1);
     expect(data).toEqual(sampleClientPortalData);
     expect(data.source).toBe('sample');
+    vi.stubEnv('PORTAL_DEMO_MODE', '');
   });
 
-  it('never returns sample data in production', async () => {
+  it('never returns sample data in production, even if the demo flag is set', async () => {
     vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PORTAL_DEMO_MODE', 'true');
     const data = await getClientPortalData();
 
     expect(supabase.auth.getUser).toHaveBeenCalledTimes(1);
-    expect(data).toEqual({
-      source: 'unavailable',
-      profile: null,
-      enquiries: [],
-      consultations: [],
-      savedResources: [],
-    });
+    expect(data.source).toBe('live');
+    expect(data.profile).toEqual({ status: 'unavailable' });
+    expect(data.enquiries).toEqual({ status: 'unavailable' });
+    expect(data.consultations).toEqual({ status: 'unavailable' });
+    expect(data.savedResources).toEqual({ status: 'unavailable' });
+    vi.stubEnv('PORTAL_DEMO_MODE', '');
   });
 });
 
