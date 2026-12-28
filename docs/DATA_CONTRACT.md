@@ -1,6 +1,6 @@
 # Data contract (W5-B2) — DRAFT FOR REVIEW
 
-**Status:** DRAFT FOR REVIEW. Branch `feature/w5-binaya-data-contract` (from `origin/develop` `9d484c3`). It adds the resource reconciliation migration, its verification suite and a candidate development seed, all verified on disposable local databases only. **No migration or seed has been run on any hosted database**, and no catalogue application code is implemented yet.
+**Status:** DRAFT FOR REVIEW. Branch `feature/w5-binaya-data-contract` (from `origin/develop` `9d484c3`; `develop` `c93a6de` merged in on 28 December 2026 without conflicts). It adds the resource reconciliation migration, its verification suite and a candidate development seed, all verified on disposable local databases only. **No migration or seed has been run on any hosted database**, and no catalogue application code is implemented yet.
 **Owner:** Binaya. **Reviewer:** Regan.
 **Sources:** `supabase/migrations/20261127000000_initial_schema.sql` (cited as `M:<line>`), the read-only hosted-dev audit of 21 December 2026, the client plan *6-Week Website Development and Individual Task Allocation Plan* (cited as "client plan"), and the original requirements `week-5.docx` (user stories, acceptance criteria and Prokash's functional requirements; cited as "US<n>").
 
@@ -457,7 +457,13 @@ export interface ClientConsultation {
   preferredDate: string | null; phone: string | null; message: string | null;
   status: (typeof CONSULTATION_STATUSES)[number]; createdAt: string;
 }
-export interface ClientSavedResource { id: string; resourceSlug: string; title: string; category: string; savedAt: string }
+export interface ClientSavedResource {
+  id: string;                    // the saved row's id (used for Remove)
+  resourceSlug: string | null;   // NULL when the resource is unpublished or deleted (RLS hides it)
+  title: string | null;          // NULL in the same case: never show a stale title
+  category: string | null;       // database category slug, NULL in the same case
+  savedAt: string;
+}
 ```
 
 | Operation | Contract |
@@ -481,13 +487,22 @@ export interface AdminClientRow { id: string; firstName: string | null; lastName
 export interface AdminEnquiryRow extends ClientEnquiry { firstName: string; lastName: string; email: string; userId: string | null }
 export interface AdminConsultationRow extends ClientConsultation { firstName: string; lastName: string; email: string; userId: string | null }
 
-export function listClients(): Promise<PortalResult<AdminClientRow[]>>;          // profiles where role = 'client'
-export function listEnquiries(): Promise<PortalResult<AdminEnquiryRow[]>>;
+export type Page = { page: number; pageSize: number };                           // page >= 1, 1 <= pageSize <= 100
+export type PageOf<T> = { rows: T[]; total: number };
+export function listClients(page: Page): Promise<PortalResult<PageOf<AdminClientRow>>>;   // profiles where role = 'client'
+export function listEnquiries(page: Page): Promise<PortalResult<PageOf<AdminEnquiryRow>>>;
 export function setEnquiryStatus(id: string, status: EnquiryStatus): Promise<"ok" | "not_found" | "invalid" | "unavailable">;
-export function listConsultations(): Promise<PortalResult<AdminConsultationRow[]>>;
+export function listConsultations(page: Page): Promise<PortalResult<PageOf<AdminConsultationRow>>>;
 export function setConsultationStatus(id: string, status: ConsultationStatus): Promise<"ok" | "not_found" | "invalid" | "unavailable">;
 ```
 
+- **Bounded reads (added 28 December 2026, from the PR #39 and #41 review).** Every admin list is paginated: newest first with `id` as a tie-breaker, `.range()` per page, and `count: "exact"` for `total`. `pageSize` is capped at 100. No function loads a whole table.
+- **Explicit columns (same date).** Admin reads name their columns, never `select("*")`:
+  - enquiries: `id, user_id, source, resource_slug, resource_title, first_name, last_name, email, subject, message, status, created_at`;
+  - consultation requests: `id, user_id, service_id, first_name, last_name, email, phone, preferred_date, message, status, created_at, services(title)`;
+  - profiles: `id, first_name, last_name, email, organisation, created_at`.
+  A column added later is then exposed only after review. Rows are validated as in §9, and an invalid row makes the result `unavailable`.
+- **Results, not exceptions.** Admin functions return `PortalResult` or the status-update union; they do not throw to the page. `requireAdmin()` still redirects non-admins before any query.
 - **Status updates:** validate `id` as a UUID and `status` against the enum before calling; update the `status` column only (grant M:531). Use `.select("id")` on the update so that "0 rows" maps to `not_found` (admins can SELECT). Any status-to-status transition is allowed (no workflow rules approved).
 - **Catalogue management (Binaya, W6-B1, design only — not part of W5-B2):** bounded fields only — services: `title`, `slug`, `description`, `category`, `is_published`; resources: those plus `resource_type`, `meta`, `featured`, `sections`, `preview_slot`. No `select("*")`. Slugs match `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
 - **Featured changes must be atomic.** Two separate client calls (clear the old row, then set the new one) can leave no featured resource, or fail on the unique index. W6-B1 MUST use a single statement or a single function call. Proposed: one `SECURITY INVOKER` SQL function `public.set_featured_resource(p_slug text)` executable by `authenticated`, running as the caller (RLS still requires admin), doing `UPDATE public.resources SET featured = (slug = p_slug) WHERE featured OR slug = p_slug` in one statement. **Featured-resource management is deferred to W6-B1** and needs its own review, because it adds an EXECUTE grant. Until then no application code changes `featured`.
