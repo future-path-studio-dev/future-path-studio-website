@@ -1,6 +1,6 @@
 # Production authentication security (W5-B3)
 
-Branch `fix/w5-binaya-production-auth-security`, based on `develop` at `9d484c3`. This builds on [AUTH_INTEGRATION.md](AUTH_INTEGRATION.md), which tracks requirements S1–S6.
+Branch `fix/w5-binaya-production-auth-security`, rebased on `develop` at `c93a6de` (28 December 2026, includes the merged client portal, PR #23). This builds on [AUTH_INTEGRATION.md](AUTH_INTEGRATION.md), which tracks requirements S1–S6.
 
 **Summary.**
 
@@ -9,8 +9,8 @@ Branch `fix/w5-binaya-production-auth-security`, based on `develop` at `9d484c3`
   - safe error logging
   - baseline security headers
 - Not implemented, because each needs a team or client decision and an external service:
-  - CAPTCHA (S1): a recommendation only.
-  - Distributed rate limiting (S2): a design contract only.
+  - CAPTCHA (S1) and distributed rate limiting (S2). There is an implementation-ready plan in [S1_S2_IMPLEMENTATION_PLAN.md](S1_S2_IMPLEMENTATION_PLAN.md); no code for either is in the repository.
+- **S3 is verified locally, not in production.** No hosted Supabase project or Vercel deployment has been tested with these changes. §4 separates the evidence by environment.
 - Nothing here creates a provider account, turns on Supabase Attack Protection or changes a Supabase project. No control in this document is claimed to be active unless it says so.
 
 ## 1. Changes in this branch
@@ -41,19 +41,26 @@ Branch `fix/w5-binaya-production-auth-security`, based on `develop` at `9d484c3`
   - To test a production build locally in Safari, put a local TLS proxy in front of `next start`, or use another browser.
 - **Cookie lifetime is unchanged.** `@supabase/ssr` keeps the 400-day `maxAge`. The session is bounded by Supabase's JWT expiry and refresh-token settings, not by the cookie.
 - **Existing sessions** that were set before this change keep their old flags until the next refresh or sign-in rewrites them. That happens on the first proxied request after the access token expires (one hour by default).
+- **PKCE code-verifier cookies.** `signUp` and `resetPasswordForEmail` on the cookie client also write `sb-…-auth-token-code-verifier` cookies (and `…-flow-…` variants). They are now HttpOnly too.
+  - The app verifies email links with `token_hash` and never exchanges a code, so these cookies are unused. They were already written before S3.
+  - Removing them (for example `flowType: "implicit"` on the cookie client) is a separate, low-priority change.
+- **Pages that read the session must be under the proxy matcher.** Only the proxy and Server Actions can write refreshed cookies.
+  - A Server Component outside the matcher that reads the session can rotate the refresh token without saving the new one.
+  - Today every session-reading page is under `/client` or `/admin`. Utsab's save button on `/resources/[slug]` (PR #45) calls a Server Action, which can write cookies, so it is safe.
+  - Keep this rule when adding signed-in UI to public pages.
 
 ## 2. Audit findings
 
-Audited on 21 December 2026 against `develop` at `9d484c3` plus this branch.
+Audited on 21 December 2026 against `develop` at `9d484c3`, and re-reviewed on 28 December 2026 against `develop` at `c93a6de` (client portal merged) plus the open team PRs #39, #40, #41, #45, #46 and #48 (read-only).
 
 | # | Area | Finding | Status |
 | --- | --- | --- | --- |
 | F1 | Session cookies | `httpOnly: false` (the `@supabase/ssr` default); any XSS could read the tokens. | **Fixed** (S3) |
 | F2 | Error logs | Seven sites logged full error objects. Supabase and fetch errors can include request URLs, emails and response bodies. | **Fixed** |
-| F3 | Error logs, other owner | `features/consultations/submitConsultation.ts:38` (Utsab) logs the full error object. Not changed: it is another member's file. | **Report**: use `errorSummary(error)` there |
+| F3 | Error logs, other owner | `features/consultations/submitConsultation.ts:38` (Utsab) logs the full error object. PR #40 makes the consultation store rethrow raw PostgREST errors into it. A constraint violation's `details` echoes the submitted row (name, email, phone). Seen locally on 28 December 2026: the full `Error` with its stack trace was logged. Not changed here, because it is another member's file. | **Open, must fix before PR #40 goes live**: Utsab changes it to `errorSummary(error)` |
 | F4 | Clickjacking and sniffing | No security headers outside the token pages. | **Fixed** (baseline) |
 | F5 | Content-Security-Policy | No script or style CSP. One needs nonces through the proxy and a review of inline styles and scripts in every page, which affects all members' UI. HSTS is set by Vercel on its own domains; a custom domain needs a decision. | **Open**: W6 task, needs review |
-| F6 | Brute force and abuse | No CAPTCHA; all auth calls come from the server's IPs, so Supabase's per-IP limits see the server, not the user. | **Open**: S1 and S2 |
+| F6 | Brute force and abuse | No CAPTCHA. All auth calls come from the server's IPs, so Supabase's per-IP limits see the server, not the user. Supabase IP forwarding would fix that, but only with a secret key, which this app does not use. PR #40 adds unauthenticated public database writes (contact and booking) with no abuse protection. | **Open, launch blocker**: S1 and S2 ([plan](S1_S2_IMPLEMENTATION_PLAN.md)) |
 | F7 | Account enumeration | Forgot Password is always neutral. Registration is neutral while email confirmation is on, because Supabase hides existing accounts. **With confirmation off**, Supabase returns `email_in_use` and Register shows "We could not create an account with these details. If you already have an account, try logging in." That reveals that the address exists. | **Open**: keep confirmation on in every hosted project (configuration, §5) |
 | F8 | Login timing | Response-time differences between existing and unknown emails are Supabase's behaviour. They are not measurable from this code. | **Accepted**: covered by S1 and S2 |
 | F9 | Input bounds | Auth fields are bounded: email ≤ 254, names ≤ 80, password 8–128, token hash 16–512 and pattern-checked. Contact and booking fields have maximum lengths. Server Action bodies are capped at Next's default 1 MB. | **OK** |
@@ -63,56 +70,22 @@ Audited on 21 December 2026 against `develop` at `9d484c3` plus this branch.
 | F13 | Admin operations | No admin mutation exists on `develop`. `/admin-preview` returns 404 outside `next dev`. `requireAdmin()` and RLS `is_admin()` protect `/admin`. | **OK**: future admin actions must call `requireAdmin()` themselves |
 | F14 | Privilege caching | Roles are memoised with React `cache()` for a single request only. A demotion takes effect on the next request (S5, verified on hosted dev on 14 December 2026). | **OK** |
 | F15 | Proxy not a boundary | Pages call `requireUser()` or `requireAdmin()` inside Suspense, and the proxy only redirects early. A non-admin opening `/admin` receives a streamed redirect to `/client`, and no admin content is rendered (§4). | **OK** |
+| F16 | Resource enquiry, guest | `requestResourceEnquiry` has no session check and validates against the static list. A guest's enquiry is rejected by the database (42501) and shows "Something went wrong … not sent" rather than a login prompt. Seen locally with PR #40. Prokash's fix (`62a990d`, branch `feature/w7-prokash-resource-enquiry-security`) is reported in PR #44, but it is not pushed, so it was not reviewed. | **Open**: Prokash pushes it into PR #40 |
+| F17 | Admin adapters | PR #39 selects `*` from `enquiries` and `consultation_requests`. The admin is allowed to see every column today, but a future column (for example internal notes or IP data) would be exposed without review. Status updates fail with one generic error for "not found", "invalid" and "database error". | **Open**: Prokash (explicit columns, distinct results) |
+| F18 | Hosted email | Hosted dev password recovery returned HTTP 500 (SMTP 550; PR #44, 25 December 2026). The built-in sender allows 2 emails per hour. | **Open, launch blocker**: custom SMTP on a verified domain (dashboard owner) |
+| F19 | Unbounded admin reads | PR #41 `listClients()` loads every client profile in a loop with no upper bound. | **Open**: Prokash (bounded pagination, as in PR #39) |
 
 ## 3. Recommendations that need a decision
 
-### S1: CAPTCHA (recommendation only, nothing activated)
+### S1 and S2
 
-**Recommended: Cloudflare Turnstile, verified by Supabase Auth (Attack Protection).**
+See [S1_S2_IMPLEMENTATION_PLAN.md](S1_S2_IMPLEMENTATION_PLAN.md), checked against the providers' documentation on 28 December 2026. It covers:
+- accounts, costs and environment variables;
+- the exact Server Action integration points;
+- token verification and rate-limit keys;
+- limits, outage behaviour, tests, deployment order and rollback.
 
-- **Why Turnstile.**
-  - It is free with no request cap for this scale, and usually invisible to people.
-  - It does not use the visitor's data for advertising, which suits a client-facing site.
-  - Supabase verifies the token itself, so the app holds no CAPTCHA secret.
-  - hCaptcha is the supported alternative. Choose it only if the client prefers it.
-- **Where:** Login, Register and Forgot Password.
-  - Reset Password and Confirm Email are already protected by single-use tokens.
-  - Contact and booking forms are not Supabase Auth calls. They would need the app to verify the token itself (siteverify), which belongs to S2's design.
-- **Implementation outline (about 1–1.5 days including tests):**
-  1. The client or team creates a Turnstile site. This is an external account and needs approval.
-  2. Add the site key as `NEXT_PUBLIC_TURNSTILE_SITE_KEY`.
-  3. Enter the secret only in Supabase Dashboard → Auth → Attack Protection, per project (dev first).
-  4. Add a Turnstile widget to the three forms. This changes Figma-designed components, so it needs a design review with Shahim and Utsab.
-  5. Pass the token through the Server Actions as `options.captchaToken` to `signInWithPassword`, `signUp` and `resetPasswordForEmail`.
-  6. Map Supabase's captcha failure to a new form state: "Please complete the verification and try again."
-  7. Reset the widget after each submit, because tokens are single-use.
-- **Do not** enable Attack Protection on a project before the forms send tokens. Every login, registration and reset would then fail.
-
-### S2: distributed rate limiting (design contract only)
-
-Nothing is implemented. A process-local, in-memory limiter is **not** acceptable on Vercel: each instance and each cold start has its own memory, so the limit would not hold. The contract below is what an implementation must meet.
-
-- **Store.** A shared store with atomic increment and expiry, for example Upstash Redis (`@upstash/ratelimit`, sliding window) or Vercel KV/Redis. The client or team must approve an account and the cost. The free tiers cover this site's volume.
-- **Where it runs.** Inside the Server Actions, after validation and before the Supabase call. Not in the proxy: Server Actions POST to the page URL, and the proxy is not a security boundary.
-- **Keys.** Hash all identifiers with HMAC-SHA-256 and a server-only secret, so the store never holds raw emails or IP addresses.
-  - **Client IP:** the first address in `x-forwarded-for` as set by Vercel. It is only trustworthy on Vercel, so document it and treat a missing value as `unknown-ip`, a shared bucket.
-  - **Email:** lower-cased and trimmed.
-
-  | Action | Per IP | Per email |
-  | --- | --- | --- |
-  | sign-in | 10 / 15 min | 5 / 15 min |
-  | register | 5 / hour | — |
-  | password-reset request | 5 / hour | 3 / hour |
-  | reset or confirm submit | 10 / 15 min | — |
-  | contact or booking submit | 5 / hour | — |
-
-  Final numbers need the client's agreement.
-- **Response.** A new generic `rate_limited` result: "Too many attempts. Please wait a few minutes and try again."
-  - It is returned whether or not the email exists.
-  - On Forgot Password, the neutral confirmation stays as it is, and the email is silently not sent.
-- **When the store is unavailable.** Fail **closed** for sign-in, register and reset requests, using the existing "Something went wrong" state. Fail **open** for contact and booking, with an error logged through `errorSummary`. Never fall back to an in-memory limit, and never skip silently: every bypass is logged.
-- **Configuration.** If the store's environment variables are missing in a production build, the build or startup must fail, with an allow-list for local development. Protection is never silently turned off.
-- **Tests.** A fake store in unit tests. One integration test against a local Redis.
+It **replaces** the 21 December outline in this section, which proposed failing open for contact and booking when the store is unavailable. The plan fails closed for every protected action and tells the visitor so. It also accounts for `@upstash/ratelimit` allowing requests on timeout by default.
 
 ### Supabase settings to review (configuration, no code)
 
@@ -123,42 +96,80 @@ Do this per project, dev first, by the dashboard owner:
 - "Secure password change" and minimum password length must match the app's 8–128 range.
 - JWT expiry: one hour or less.
 - Refresh-token reuse interval and rotation on.
-- Custom SMTP before launch, because the built-in sender's rate limit is very low.
+- Custom SMTP before launch: the built-in sender allows 2 emails per hour, and hosted dev already fails with SMTP 550 (F18).
+- Do not enable Supabase IP forwarding: it requires a secret key (F6).
 
 ## 4. Verification
 
-All checks below ran locally on Node 22.24.0. No hosted Supabase project was used.
+Three kinds of evidence, kept separate. **None of it is a hosted test.**
 
-- **Unit tests** (Vitest 5.1.2): see the final report for the full-suite numbers. The new tests are 23: cookies 7, `errorSummary` 8, safe logging 8.
-- **Headers.** Production build (`next build`, exit 0) served by `next start` on `127.0.0.1`, with dummy Supabase values. `curl` showed:
-  - the five headers on `/`, `/login`, `/client` (307 to `/login`), `/reset-password?token_hash=…` and `/auth/confirm?token_hash=…`;
-  - on the two token pages, `Referrer-Policy` is `no-referrer`.
-- **Real browser, fake Auth server.**
-  - Setup:
-    - a copy of this branch built for production and served by `next start` on `localhost`;
-    - Supabase Auth and `rpc/is_admin` replaced by a local fake server on `127.0.0.1`, with a synthetic account;
-    - Playwright's Chromium.
-  - Results, 19 of 19 passed:
-    - Guests are redirected from `/client` and `/admin`.
-    - A wrong password shows the generic error and sets no cookie.
-    - Login sets `sb-…-auth-token` with **HttpOnly, Secure, SameSite=Lax, Path=/**, and **`document.cookie` is empty**.
-    - `/client` renders the signed-in portal from the HttpOnly session, and survives a reload.
-    - A client opening `/admin` is redirected to `/client` with no admin content.
-    - Logout clears the cookies; `/client` then redirects, and Back does not show the portal.
-    - A valid recovery link updates the password and leaves no session.
-    - Expired and malformed recovery links are refused.
-    - The server log contained no email, token or JWT.
-  - **This is not a test against real Supabase Auth.** Real email delivery, real token verification and real rate limits were not exercised. See S6 and AUTH_INTEGRATION.md's [checklist](AUTH_INTEGRATION.md#real-development-project-test-checklist).
+### 4.1 Unit tests (local, Node 22.24.0, Vitest 5.1.2)
+
+- 23 tests for this branch: cookies 7, `errorSummary` 8, safe logging 8.
+- The cookie tests run the real `@supabase/ssr` and `auth-js`. Only `fetch` and the Next cookie store are faked.
+- Four mutation checks are each caught (§1).
+
+### 4.2 Local browser tests: real PostgREST, fake Auth (28 December 2026)
+
+**Setup:**
+- A disposable checkout of `develop` `c93a6de` plus PR #37, the catalogue branch and this branch, built for production (`next build` / `next start`) on `localhost`.
+- Supabase replaced by a local gateway:
+  - `/rest/v1` goes to **real PostgREST 16.8 and PostgreSQL 17.12**, with this repository's migrations, RLS policies, triggers and grants.
+  - `/auth/v1` goes to a **fake Auth server**. It is not GoTrue: it implements only the endpoints this app calls, but issues HS256 JWTs signed with PostgREST's secret for real `auth.users` rows. Signed-in requests are therefore checked by real RLS.
+- Synthetic accounts only. Playwright's Chromium.
+
+**Results, 33 of 33 passed:**
+- Guest redirects.
+- Registration: neutral "Check your email", the profile row created by the real trigger, and no session.
+- An unconfirmed login is refused.
+- The confirmation link confirms without signing the visitor in; a reused link is refused.
+- Login sets session cookies that are **HttpOnly, Secure, SameSite=Lax, Path=/**, with an empty `document.cookie`.
+- The PKCE verifier cookies are HttpOnly too.
+- The client portal and its four subpages render from the HttpOnly session (server-side reads).
+- `is_admin` runs through PostgREST as `authenticated`:
+  - a client sent to `/admin` is redirected to `/client`;
+  - an admin sees `/admin`;
+  - a **database demotion takes effect on the next request**, and re-promotion restores access.
+- **Chunked sessions:** a large session was split into five chunks, all HttpOnly, Secure and Lax. The portal reads the reassembled session, and logout deletes every chunk.
+- **Expired access token:** the proxy refreshes it (`refresh_token` grant), the portal keeps working, and the rewritten cookies keep their flags.
+- **Recovery:** the forgot-password confirmation is identical for known and unknown addresses. The reset link updates the password and leaves no session, **another signed-in browser is signed out on its next request**, and the new password works.
+- The server log contained no email, token, JWT or password.
+
+**With PR #40 and PR #45 added** (disposable, read-only use of the team's PRs), 15 of 15 Server Action **writes** passed with HttpOnly cookies against real RLS:
+- a profile update, with role and email unchanged;
+- save, duplicate save, list, an unpublished entry and remove by id for saved resources;
+- a guest save writes nothing;
+- contact enquiries, signed in (the owner set by the database) and as a guest;
+- a resource enquiry;
+- per-user portal isolation.
+
+A booking resolved its service UUID; an unpublished service saved nothing. Two findings came out of this: F3 and F16.
+
+### 4.3 Header check (local production build)
+
+`curl` showed the five headers on `/`, `/login`, `/client` (307) and the token pages; the token pages have `Referrer-Policy: no-referrer`. The pages load no external origins: no iframes, and `next/font/google` is self-hosted at build time. No page uses camera, microphone, geolocation or payment APIs.
+
+### 4.4 Not verified (needs the hosted smoke test)
+
+- Real Supabase Auth (GoTrue):
+  - real email delivery and link verification;
+  - real rate limits and refresh-token rotation timing;
+  - CAPTCHA.
+- The cookie flags on a real Vercel deployment (HTTPS, a real domain, Safari).
+- Hosted PostgREST and gateway behaviour.
+
+**S3 is therefore not claimed as verified in production.** The checklist is in the W5 status report (hosted authentication smoke test).
 
 ## 5. Still open before production
 
 | Item | Needs |
 | --- | --- |
-| S1 CAPTCHA | Provider decision, account, design review, ~1–1.5 days |
-| S2 rate limiting | Store decision, account, limits agreed, ~2 days |
-| S6 real-project checks | A run of the existing checklist on dev |
-| F3 consultation log | Utsab: a one-line change to `errorSummary(error)` |
+| S1 CAPTCHA, S2 rate limiting | Approval of providers, accounts and limits; then the [plan](S1_S2_IMPLEMENTATION_PLAN.md), about 3–4 days together. **Launch blocker** once PR #40 is live |
+| F18 hosted email | Custom SMTP on a verified domain (dashboard owner). **Launch blocker** |
+| S6 and S3 hosted verification | The hosted authentication smoke test on dev and on a Vercel preview |
+| F3 consultation log | Utsab: one line, `errorSummary(error)`, before PR #40 goes live |
+| F16 resource enquiry | Prokash: push `62a990d` into PR #40 |
+| F17, F19 admin adapters | Prokash: explicit columns, distinct update results, bounded pagination |
 | F5 full CSP and HSTS | W6 review across all pages; custom-domain decision |
 | F7 enumeration with confirmation off | Keep confirmation on in every hosted project |
 | Supabase settings review (§3) | Dashboard owner, per project |
-| S3 on hosted dev | One login, logout and recovery pass on a Vercel preview to confirm the flags in a real deployment |
