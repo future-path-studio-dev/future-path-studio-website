@@ -46,7 +46,7 @@ Neither choice needs a service-role or secret Supabase key.
 
 **Preview hostnames (to confirm before approval).**
 - The free plan allows 10 hostnames per widget, and Vercel preview URLs change per deployment.
-- Use the Turnstile **test keys** for Preview (§6), and a real widget only for the dev domain and production.
+- Use the real dev Turnstile widget on Preview (hosted dev shares one Supabase CAPTCHA secret); test keys only locally and in CI. Superseded by `PROVIDER_CONFIGURATION.md` §0.
 
 ## 3. Environment variables
 

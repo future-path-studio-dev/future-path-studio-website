@@ -1,77 +1,125 @@
-# Provider configuration: Turnstile, Upstash and Supabase Auth protection
+# Provider configuration: Turnstile, Upstash, Supabase Auth protection and SMTP
 
-**Status: prepared 29 December 2026 (Binaya). Providers approved for development use. No account, widget, database, budget or dashboard setting has been created or changed.** Each step marked **(approval)** needs written approval first.
+**Status: revised 29 December 2026 (Binaya).** Development providers are approved with a **$0 budget**. No account, widget, database, DNS record, key or dashboard setting has been created or changed by this work. Steps marked **(owner)** are done by a project account owner; values are typed directly into the provider or Vercel, never into chat, tickets or files.
 
 Related: `PUBLIC_SUBMISSION_SECURITY.md` (database gate), `S1_S2_IMPLEMENTATION_PLAN.md` (design), `CONTENT_SECURITY_POLICY.md` (CSP branch).
 
-## 1. Environment variables
+## 0. Decision: one real development widget, no test keys on Vercel
 
-All values go into Vercel → Project → Settings → Environment Variables, per environment. Never commit them, never put them in `NEXT_PUBLIC_*` unless listed as public, never paste them into tickets or chat.
+The hosted dev Supabase project is **shared** by every Vercel Preview and the dev deployment. Supabase Auth CAPTCHA holds **one** Turnstile secret per project, so once it is enabled every auth form talking to that project must send tokens from the **real dev widget**; Cloudflare's test sitekeys produce dummy tokens that a real secret rejects. Test keys also always pass, so they are never protection.
 
-| Variable | Scope | Required for | Format / source | Notes |
+| Where | Turnstile keys | Supabase | Reachable by |
+|---|---|---|---|
+| Local `next dev` / CI against the **local** stack | Cloudflare **test** keys | local stack only | the developer |
+| Vercel Preview, `develop` branch domain (hosted dev testing) | **real dev widget** | hosted dev | Vercel-authenticated team members (Deployment Protection) |
+| Other Preview deployments (feature branches) | real dev widget; their `*.vercel.app` hostnames are not on the widget, so the widget fails and protected forms are refused (fail closed) | hosted dev | Vercel-authenticated team members |
+| Production | separate production widget (later, separate approval) | production (out of scope) | public |
+
+Enforced in code (R13): on any Vercel deployment a Cloudflare test secret or test sitekey makes the configuration `misconfigured`, so every protected action is refused instead of "passing".
+
+## 1. Environment variables (Vercel)
+
+Vercel → Project → Settings → Environment Variables. Variable **types**: *Config* (readable) and *Secret* (write-only after saving; per-environment and per-Preview-branch values). Changes apply to **new** deployments only: redeploy after editing. `NEXT_PUBLIC_*` values are inlined at **build** time.
+
+| Variable | Type | Environments | Value source | Notes |
 |---|---|---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | public | everything | Supabase → Settings → API | Existing. Preview and dev use the **dev** project |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | public | everything | Supabase → Settings → API keys | Existing. Public by design; the database gate does not rely on it being secret |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | public | widget rendering; adds `challenges.cloudflare.com` to the CSP | Cloudflare → Turnstile → widget | Preview: test key `1x00000000000000000000AA` |
-| `TURNSTILE_SECRET_KEY` | server, **sensitive** | app-verified forms (contact, booking, resource enquiry) | same widget | Preview: test secret `1x0000000000000000000000000000000AA`. A test secret with `VERCEL_ENV=production` is refused (misconfigured) |
-| `TURNSTILE_ALLOWED_HOSTNAMES` | server | hostname check on siteverify | comma-separated, e.g. `dev.example.org,www.example.org` | Ignored for test secrets (they answer `example.com`) |
-| `UPSTASH_REDIS_REST_URL` | server | all rate limits | Upstash → database → REST API | Must be `https://` |
-| `UPSTASH_REDIS_REST_TOKEN` | server, **sensitive** | all rate limits | same page (standard token, not read-only) | |
-| `RATE_LIMIT_KEY_SECRET` | server, **sensitive** | all rate limits | ≥ 32 random characters (`openssl rand -hex 32`) | HMACs IPs and emails before they reach Redis; rotating it resets all counters |
-| `SUBMISSION_GATE_KEY_ID` | server | public submissions | `[a-z0-9]{1,16}` | See gate doc §6 |
-| `SUBMISSION_GATE_KEY` | server, **sensitive** | public submissions | 64 hex chars from `private.create_submission_gate_key()` | Per environment |
-| `VERCEL`, `VERCEL_ENV` | set by Vercel | client-IP trust, production checks | — | Do not set by hand |
+| `NEXT_PUBLIC_SUPABASE_URL` | Config | Preview (all branches) | Supabase dev → Settings → API | Existing. Dev project only |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Config | Preview | Supabase dev → API keys | Existing; public by design |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Config | Preview | Cloudflare dev widget sitekey | Real dev sitekey (not a test key). Also turns on the Turnstile origin in the CSP (build time) |
+| `TURNSTILE_SECRET_KEY` | **Secret** | Preview, branch `develop` | Cloudflare dev widget secret | Same secret is entered in Supabase Auth CAPTCHA |
+| `TURNSTILE_ALLOWED_HOSTNAMES` | Config | Preview, branch `develop` | the `develop` branch hostname | Exact hostname(s), comma-separated |
+| `UPSTASH_REDIS_REST_URL` | Config | Preview, branch `develop` | Upstash → database → REST | `https://` |
+| `UPSTASH_REDIS_REST_TOKEN` | **Secret** | Preview, branch `develop` | same page (standard token) | |
+| `RATE_LIMIT_KEY_SECRET` | **Secret** | Preview, branch `develop` | `openssl rand -hex 32` on your own machine | ≥ 32 characters |
+| `SUBMISSION_GATE_KEY_ID` | Config | Preview, branch `develop` | e.g. `dev1` | only after the gate migration is applied |
+| `SUBMISSION_GATE_KEY` | **Secret** | Preview, branch `develop` | `SELECT private.create_submission_gate_key('dev1');` (shown once) | only after the gate migration is applied |
+| `VERCEL`, `VERCEL_ENV` | set by Vercel | — | — | never set by hand |
 
-**Never set:** a Supabase service-role or secret key (the app does not use one), `TURNSTILE_*` production keys on Preview, or the production gate key outside production.
+**Restricting sensitive values to trusted deployments.**
+- Scope every Secret to **Preview → branch `develop`** only. Feature-branch Previews then lack them and refuse protected actions (fail closed), so code that is not yet merged never handles real provider credentials.
+- Do **not** add any of these to the *Development* environment: `vercel env pull` would copy them to laptops. Local work uses the local stack and test keys.
+- Do **not** add them to *Production* (out of scope).
+- Keep **Deployment Protection → Standard Protection with Vercel Authentication** on (free on all plans; covers every Preview, branch and generated URL). Preview deployments are then not public. Hobby allows one external user per account, so team members need to be members of the Vercel team/project.
+
+**Never set:** a Supabase service-role or secret key, any production key, or a Cloudflare test key on Vercel.
 
 ## 2. Modes and environment boundaries
 
-The mode is decided at start-up from the variables above (`features/abuse/config.ts`) and logged once, by variable **name** only.
+The mode is decided at start-up (`features/abuse/config.ts`) and logged once, by variable **name** only.
 
-| Environment | Mode | Rate limiting | CAPTCHA | Gate key | Behaviour |
-|---|---|---|---|---|---|
-| Local `next dev`, nothing set | `development` | in-memory, per process (not distributed) | none | optional | Logged warning at start-up. Public forms work only if a local gate key and a local database with the gate are configured |
-| Local / CI test builds | `misconfigured` unless fully configured | — | — | — | Every protected action refused ("Something went wrong" / "We can't accept the form right now") |
-| Vercel Preview | `enforcing` | Upstash **dev** database | Turnstile **test** keys | dev key | Dev Supabase project only |
-| Hosted dev | `enforcing` | Upstash dev database | Turnstile dev widget | dev key | |
-| Production (out of scope now) | `enforcing` | Upstash production database | production widget | production key | Separate approval and runbook |
+| Environment | Mode | Rate limiting | CAPTCHA | Gate key |
+|---|---|---|---|---|
+| Local `next dev`, nothing set | `development` (in-memory, not distributed; logged) | in-memory | none | optional |
+| Local / CI with test keys and a fake or real Upstash | `enforcing` | Upstash or local fake | test keys | local key |
+| Preview, branch `develop` | `enforcing` | Upstash dev database | real dev widget | dev key |
+| Other Previews | `misconfigured` (Secrets absent) → protected actions refused | — | — | — |
+| Production | out of scope | | | |
 
-Any partial configuration is `misconfigured` and fails closed. There is no "off" switch and no fallback to the in-memory limiter in a production build.
+Any partial configuration, or a test key on Vercel, is `misconfigured` and fails closed. There is no "off" switch.
 
-## 3. Provider set-up (approval)
+## 3. Provider set-up
 
-### 3.1 Cloudflare Turnstile (free)
+### 3.1 Cloudflare Turnstile (free; owner)
 
-1. Cloudflare dashboard → Turnstile → Add widget. Name `future-path-studio-dev`. Mode **Managed**. Hostnames: the dev domain (and the production domain later in a separate widget). Free plan: up to 20 widgets, 10 hostnames each.
-2. Copy the site key into `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and the secret into `TURNSTILE_SECRET_KEY` (dev environment only).
-3. Preview deployments use the documented **test keys** (they work on any hostname including `localhost` and always pass); never the real secret.
-4. Supabase Auth uses the **same** widget's secret (§4) so one token type works for both.
+Facts (checked 29 December 2026): free plan 20 widgets per account, 10 hostnames per widget, unlimited verifications; a hostname covers itself **and its subdomains**; wildcards are not supported; Turnstile works without the site's DNS on Cloudflare (only pre-clearance needs a Cloudflare zone, and it is not used). Tokens are single use and valid for 300 seconds.
 
-### 3.2 Upstash Redis
+1. Sign in to the **project-owned** Cloudflare account (create one with a shared project mailbox if none exists; no payment method is needed). Turnstile → **Add widget**.
+2. Name `future-path-studio-dev`; mode **Managed**; pre-clearance **off**.
+3. Hostnames: the stable hostname of the `develop` branch deployment, exactly as Vercel shows it (preferably a custom domain such as `dev.<your-domain>` assigned to the `develop` branch in Vercel → Domains; otherwise the branch URL `…-git-develop-….vercel.app`). Do **not** add `vercel.app` (it would cover every Vercel site) and do not add `localhost` (local work uses test keys).
+4. Copy the sitekey into Vercel `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and the secret straight into Vercel `TURNSTILE_SECRET_KEY` (Secret, Preview → `develop`). Later the same secret goes into Supabase (§4). Store it nowhere else.
+5. Production gets its own widget later (separate approval).
 
-1. Create one Redis database, region closest to the Vercel functions (Vercel default `iad1` → AWS us-east-1), TLS on, eviction **off**.
-2. **Plan:** free tier for dev. For production, pay-as-you-go **with a monthly budget cap** (see §5: a flood can exhaust the free quota and, because the limiter fails closed, block every protected form until the month resets).
-3. Copy the REST URL and standard token into the Vercel variables.
+### 3.2 Upstash Redis (free; owner)
+
+Facts: free plan 1 database, 500K commands/month, 256 MB, 10 GB bandwidth; no card required. At the limit commands fail with `ERR max requests limit exceeded` (our limiter then fails closed). Adding a card upgrades the database to pay-as-you-go automatically, so **do not add a payment method** ($0 budget). Budget caps exist only on pay-as-you-go.
+
+1. Sign in to a **project-owned** Upstash account (shared project mailbox). Create database `future-path-studio-dev`, type Regional, region AWS **us-east-1** (closest to Vercel's default `iad1`; change if the Vercel function region differs), eviction off.
+2. Copy the REST URL (Config) and the **standard** REST token (Secret) into Vercel, Preview → `develop`.
+3. Expected use ≈ 20K commands/month (§5) = 4 % of the free quota.
 
 ### 3.3 Supabase Auth (dashboard owner)
 
-See §4.
+See §4 and §10.
 
-## 4. Supabase-native authentication protection (mandatory)
+## 4. Supabase-native authentication protection
 
-The `/auth/v1` endpoints (sign-up, password sign-in, recovery, resend, OTP/magic link) accept direct requests with the public publishable key, so the app's checks on the login, registration and reset forms can be skipped by a bot. Supabase enforces its own controls on those endpoints:
+The `/auth/v1` endpoints accept direct requests with the public publishable key, so the app's checks on the login, registration and reset forms alone can be bypassed. Supabase-native CAPTCHA is required **before launch**, enabled only at the checkpoint below.
 
-| Setting | Value | Why |
-|---|---|---|
-| Authentication → Attack Protection → **CAPTCHA**: Turnstile, secret = the Turnstile widget secret | **On**, but only **after** the app version whose auth forms send `captchaToken` is deployed to that environment | Closes the direct-call bypass. Supabase requires `captcha_token` on `/signup`, `/token?grant_type=password`, `/recover`, `/resend`, `/otp`, `/magiclink`; refresh and PKCE exchanges are exempt |
-| App behaviour with CAPTCHA on | The app **forwards** the token (`options.captchaToken`) and never calls siteverify for auth actions | Turnstile tokens are single use; verifying in the app first would make Supabase reject them (`timeout-or-duplicate`) |
-| Rate limits → sign-up/sign-in, OTP/recovery, verify, token refresh | Review; raise per-IP values moderately | Supabase counts per **client IP**, and every app-driven auth call arrives from Vercel's IPs, so a shared bucket (defaults: 30 / 5 min for sign-up/recovery/OTP/verify, 150 / 5 min for `/token`) is used by all visitors at once. The app's Upstash limits carry the per-visitor limit |
-| IP address forwarding (`Sb-Forwarded-For`) | **Off** | Requires a Supabase **secret** key on the server, which this project does not use |
-| Email confirmations | On | Registration stays neutral; unconfirmed users cannot sign in |
-| Anonymous sign-ins, manual linking | Off | Anonymous sign-ins would create authenticated users without the registration form |
-| Custom SMTP (approval) | Required before testing recovery or launch | Built-in sender: 2 emails per hour project-wide, and hosted dev already returned SMTP 550 (PR #44) |
+### 4.1 CAPTCHA enablement checkpoint (do not enable earlier)
+1. The `develop` Preview is deployed with the real dev widget and Supabase CAPTCHA still **off**.
+2. On that deployment, for login, register and forgot-password: the widget renders and solves, the request succeeds, and no CSP violation appears (browser console). The app forwards `captchaToken`; Supabase ignores it while CAPTCHA is off.
+3. Only then: Supabase → Authentication → Bot and Abuse Protection → **Enable CAPTCHA** → provider Turnstile → paste the dev widget secret.
+4. Re-test the three forms (each must still succeed) and confirm a direct `POST /auth/v1/signup` without `captcha_token` is refused ("captcha protection").
+5. Rollback: turn CAPTCHA **off** in the dashboard (immediate).
 
-**Verification after enabling (hosted dev):** a direct `POST /auth/v1/signup` with the publishable key and no `captcha_token` returns **400** "captcha protection: request disallowed"; the registration form still works.
+The app never verifies auth tokens itself (single use: a second verification fails with `timeout-or-duplicate`); only contact, booking and resource enquiry are verified by the app, each with its own fresh token.
+
+### 4.2 Auth rate limits: evaluation (no automatic increase)
+
+| Limit (defaults, per IP) | Value |
+|---|---|
+| Sign-up, OTP, magic link, recovery, user updates | 30 per 5 min |
+| Sign-in and token refresh | 150 per 5 min |
+| Verify | 30 per 5 min |
+| Emails (custom SMTP) | 30 per hour, project-wide |
+
+**How the IP is seen.** Our auth calls run in Vercel functions with the publishable key and without `Sb-Forwarded-For` (forwarding requires a secret key, which this project does not hold). Supabase therefore counts each call against the **Vercel function's egress IP**, not the visitor's. Vercel egress IPs are dynamic and drawn from a pool, so visitors share buckets in an unpredictable way: in the worst case all app traffic shares one IP's bucket.
+
+**Is the worst case a problem at our volume?** Estimated hosted-dev and early-launch volume is ≈ 2,000 sign-ins, 500 registrations and 300 recoveries per month (§5). Even with every request on one IP and a 20× peak-hour factor, sign-ins reach ≈ 10 per 5 min (limit 150) and sign-up/recovery ≈ 3 per 5 min (limit 30). The defaults are not reached.
+
+**Proposal: keep the Supabase defaults unchanged.**
+- Direct API callers (bots skipping the app) are counted on **their own** IP, so the defaults remain a real per-attacker limit; raising them would weaken exactly that protection.
+- Per-visitor limits are carried by the app (Upstash, tighter: e.g. 5 sign-ups per hour per visitor IP).
+- **Measure on hosted dev before any change:** during the hosted auth tests, record from Supabase → Logs → Auth the request IPs of app-driven calls (expected: a few Vercel IPs) and any `429 over_request_rate_limit`. Only if 429s hit genuine app traffic, propose a specific increase with the measured numbers, for separate approval.
+- Email: keep 30/hour with custom SMTP and the 60-second per-user minimum interval.
+
+### 4.3 Other Auth settings
+| Setting | Value |
+|---|---|
+| IP address forwarding | Off (needs a secret key) |
+| Email confirmations | On |
+| Anonymous sign-ins, manual linking | Off |
+| Test accounts | Created only through the normal registration and email verification flow (never created or confirmed by hand) |
 
 ## 5. Rate limits: recommended values and justification
 
@@ -140,7 +188,24 @@ Never logged: tokens, CAPTCHA responses, IP addresses, emails, form values, Redi
 
 Dashboards to watch: Upstash daily commands (expected ≈ 700/day), Turnstile analytics (solve rate), Supabase Auth rate-limit events.
 
-## 9. Sources (checked 29 December 2026)
+## 9. Email delivery (Resend SMTP for Supabase Auth)
+
+**Finding.** Hosted dev password recovery returned HTTP 500 and the Supabase Auth log showed SMTP **550**: the configured provider only delivers test emails to its authorised recipient (Prokash, PR #44). That is Resend's behaviour for the shared `resend.dev` sender or an unverified domain: such mail is accepted only for the Resend account owner's own address (the Resend API reports it as 403 "You can only send testing emails to your own email address"; through SMTP, Supabase logged 550). Genuine test recipients therefore need a **verified sending domain**.
+
+Facts (29 December 2026): Resend free plan 100 emails/day, 3,000/month, up to 3 verified domains, no card needed. SMTP host `smtp.resend.com`, username `resend`, password = an API key; port 465 (implicit TLS) or 587 (STARTTLS). Supabase with custom SMTP: 30 emails/hour by default.
+
+**Steps (owner; DNS changes need approval):**
+1. **Confirm the domain** the studio controls and who manages its DNS. Use a sending **subdomain**, e.g. `auth.<domain>`, so the root domain's mail reputation and records are untouched.
+2. Resend (project-owned account) → Domains → Add `auth.<domain>`; region closest to recipients (e.g. `ap-southeast` if offered, otherwise the default).
+3. **(approval: DNS)** At the DNS host, add exactly the records Resend shows on the domain's Records tab: DKIM (TXT), and SPF for the bounce subdomain (`send.auth.<domain>`: MX + TXT). If the DNS is on Cloudflare, set these records to **DNS only** (no proxy). Optional afterwards: a DMARC TXT record (`_dmarc.<domain>`), starting with `p=none`.
+4. Wait for Resend to show **Verified**.
+5. Resend → API Keys → create `supabase-auth-dev` with **Sending access**, restricted to `auth.<domain>`. Copy it straight into Supabase (next step); store it nowhere else.
+6. **(approval: Supabase settings)** Supabase dev → Authentication → **SMTP Settings**: enable custom SMTP; sender email `no-reply@auth.<domain>`; sender name `The Future Path Studio (dev)`; host `smtp.resend.com`; port `465`; username `resend`; password = the new key; minimum interval 60 s. Leave the email rate limit at 30/hour.
+7. Revoke the old Resend key that is currently configured, once the new one works.
+8. Test with genuine team recipients through the **normal** flows: register (confirmation email arrives, link works) and forgot-password (email arrives, reset works). Check Resend → Emails for delivery status, and that nothing went to spam.
+9. The email templates' links must point to the dev site URL (Supabase → Authentication → URL Configuration: Site URL = the `develop` hostname; redirect URLs = that hostname's `/auth/confirm`).
+
+## 10. Sources (checked 29 December 2026)
 
 - Turnstile plans: https://developers.cloudflare.com/turnstile/plans/ (Free: 20 widgets, 10 hostnames per widget, unlimited challenges)
 - Turnstile server-side validation: https://developers.cloudflare.com/turnstile/get-started/server-side-validation/ (300 s validity, single use, 2,048 characters, idempotency key, error codes)
@@ -153,3 +218,9 @@ Dashboards to watch: Upstash daily commands (expected ≈ 700/day), Turnstile an
 - Vercel request headers: https://vercel.com/docs/headers/request-headers (`x-forwarded-for` overwritten by Vercel; `x-vercel-forwarded-for`)
 
 Not confirmed: Upstash's HTTP status for "max requests limit exceeded" (treated as any error: fail closed); whether pg_graphql is enabled on the hosted dev project (irrelevant to the gate, see gate doc §4 R3).
+- Turnstile hostname management: https://developers.cloudflare.com/turnstile/additional-configuration/hostname-management/ (subdomains included; no wildcards)
+- Vercel environment variables and Secret type: https://vercel.com/docs/environment-variables , https://vercel.com/docs/environment-variables/sensitive-environment-variables
+- Vercel Deployment Protection: https://vercel.com/docs/deployment-protection ; branch domains: https://vercel.com/docs/domains/working-with-domains/assign-domain-to-a-git-branch
+- Upstash limit error: https://upstash.com/docs/redis/troubleshooting/max_requests_limit
+- Resend limits: https://resend.com/docs/knowledge-base/account-quotas-and-limits ; resend.dev restriction: https://resend.com/docs/knowledge-base/403-error-resend-dev-domain ; SMTP: https://resend.com/docs/send-with-smtp ; domains: https://resend.com/docs/dashboard/domains/introduction ; API key scopes: https://resend.com/docs/api-reference/api-keys/create-api-key
+- Supabase custom SMTP: https://supabase.com/docs/guides/auth/auth-smtp
