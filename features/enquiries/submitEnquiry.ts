@@ -31,12 +31,12 @@ export async function submitEnquiry(
   if (guard.status === "rate_limited" || guard.status === "captcha_failed") {
     return { status: guard.status, values };
   }
-  if (guard.status !== "allowed") {
+  if (guard.status !== "allowed" || !guard.permit) {
     return { status: "protection_unavailable", values };
   }
 
   try {
-    await store.save({ ...trimEnquiry(values), source: "contact-page" });
+    await store.save({ ...trimEnquiry(values), source: "contact-page" }, guard.permit);
   } catch (error) {
     console.error("Failed to save contact enquiry", errorSummary(error));
     return { status: "error", values };

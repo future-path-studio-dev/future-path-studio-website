@@ -1,3 +1,5 @@
+import type { SubmissionPermit } from "@/features/submissions/permit";
+
 // Provider-independent contracts for S1 (CAPTCHA) and S2 (distributed rate
 // limiting). Real providers (Turnstile, Upstash) and test fakes implement the
 // same interfaces, so every Server Action can be tested without a network.
@@ -50,8 +52,12 @@ export type GuardResult =
       status: "allowed";
       /** Token to forward to Supabase Auth (Supabase verifies it); undefined when none was sent. */
       captchaToken?: string;
-      /** Database submission gate token (contact, booking, resource enquiry), or null when the gate is not configured. */
-      gate: string | null;
+      /**
+       * Public submissions (contact, booking, resource enquiry): a single-use
+       * permit that features/submissions/gatedWrites.ts turns into a database
+       * gate token bound to the identity and values. null for auth actions.
+       */
+      permit: SubmissionPermit | null;
     }
   | { status: "rate_limited"; retryAfterSeconds: number }
   | { status: "captcha_failed" }

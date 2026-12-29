@@ -14,7 +14,7 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 vi.mock('next/navigation', () => ({ redirect: () => undefined }));
 
-const save = vi.fn(async () => {});
+const save = vi.fn(async (...call: [record: unknown, permit: unknown]) => void call);
 vi.mock('@/features/enquiries/store', () => ({ getEnquiryStore: () => ({ save }) }));
 
 const { signIn, register, requestPasswordReset, resetPassword, confirmEmail } = await import('@/features/auth/authService');
@@ -22,7 +22,12 @@ const { submitEnquiry } = await import('@/features/enquiries/submitEnquiry');
 
 const idle = { status: 'idle' } as const;
 const TOKEN = 'pkce_0123456789abcdef0123456789abcdef';
-const allowed = (captchaToken?: string): GuardResult => ({ status: 'allowed', captchaToken, gate: null });
+const { createSubmissionPermit } = await import('@/features/submissions/permit');
+const allowed = (captchaToken?: string): GuardResult => ({ status: 'allowed', captchaToken, permit: null });
+const allowedWithPermit = (): GuardResult => ({
+  status: 'allowed',
+  permit: createSubmissionPermit({ keyId: 'k1', key: Buffer.alloc(32) }, 'contact'),
+});
 const contact = (extra: Record<string, string> = {}) =>
   formData({ firstName: 'Ana', lastName: 'Lee', email: 'ana@example.com', subject: 'Hello', message: 'A question', ...extra });
 
@@ -79,11 +84,19 @@ describe('auth actions', () => {
 });
 
 describe('contact enquiry action', () => {
-  it('saves only after the guard allows it', async () => {
-    guard.mockResolvedValue(allowed());
+  it('saves only after the guard allows it, handing the store the permit', async () => {
+    const result = allowedWithPermit();
+    guard.mockResolvedValue(result);
     expect(await submitEnquiry(idle, contact({ 'cf-turnstile-response': 'tok' }))).toEqual({ status: 'success' });
     expect(guard).toHaveBeenCalledWith('contact', { captchaToken: 'tok' });
     expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ source: 'contact-page', message: 'A question' }), result.status === 'allowed' ? result.permit : null);
+  });
+
+  it('does not write when "allowed" arrives without a permit (fails closed)', async () => {
+    guard.mockResolvedValue(allowed());
+    expect((await submitEnquiry(idle, contact())).status).toBe('protection_unavailable');
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('never writes when refused, keeps the visitor\'s input, and tells them why', async () => {

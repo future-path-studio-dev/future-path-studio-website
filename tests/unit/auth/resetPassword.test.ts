@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, RedirectSignal, type FakeSupabase } from '../support/fakeSupabase';
 
 // Abuse protection is tested in tests/unit/abuse; here it always allows.
-vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', gate: null }) }));
+vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', permit: null }) }));
 
 
 // Password reset from an emailed recovery link. The recovery token is verified

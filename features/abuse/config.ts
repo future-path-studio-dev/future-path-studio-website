@@ -13,10 +13,15 @@ import { createUpstashRateLimiter } from "./upstash";
 //   UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN   distributed rate limits
 //   RATE_LIMIT_KEY_SECRET                              HMAC key for limit keys (≥ 32 chars)
 //   TURNSTILE_SECRET_KEY, TURNSTILE_ALLOWED_HOSTNAMES  CAPTCHA (comma-separated hostnames)
-//   SUBMISSION_GATE_KEY_ID, SUBMISSION_GATE_KEY        optional database gate (proposed)
+//   SUBMISSION_GATE_KEY_ID, SUBMISSION_GATE_KEY        database submission gate; required
+//                                                      for public submissions (contact,
+//                                                      booking, resource enquiry) in every
+//                                                      mode, not needed for auth actions
 //
 // Modes:
 //   "enforcing"     every variable above (except the gate) is present and valid.
+//                   Public submissions additionally need the gate key; without
+//                   it they are refused (guard returns "unavailable").
 //   "development"   NODE_ENV=development and NONE of them is set: in-memory
 //                   limiter, no CAPTCHA. Logged once. Never chosen by a
 //                   production build (next build / next start / Vercel).

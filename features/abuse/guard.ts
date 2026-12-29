@@ -1,7 +1,8 @@
 import "server-only";
 
 import { headers as requestHeaders } from "next/headers";
-import { mintGateToken, type GateAction } from "@/features/submissions/gateToken";
+import type { GateAction } from "@/features/submissions/gateToken";
+import { createSubmissionPermit } from "@/features/submissions/permit";
 import { clientIp, UNKNOWN_IP } from "./clientIp";
 import { getAbuseConfig, type AbuseConfig } from "./config";
 import { rateLimitKey } from "./keys";
@@ -15,7 +16,9 @@ import type { GuardResult, ProtectedAction } from "./types";
 //      CAPTCHA tokens are rejected first);
 //   2. CAPTCHA: verified here ("app"), or passed on for Supabase to verify
 //      ("supabase");
-//   3. for public submissions, a database gate token (when configured).
+//   3. for public submissions, a single-use permit for the database gate. The
+//      gate key is REQUIRED for them: without it the database (which enforces
+//      the gate) would refuse the write anyway, so refuse here, clearly.
 //
 // Anything other than { status: "allowed" } means: do not call Supabase, do
 // not write. "unavailable" (misconfiguration, provider timeout or outage) is
@@ -36,6 +39,7 @@ export async function guardAction(
   if (config.mode === "misconfigured") return { status: "unavailable" };
 
   const policy = ACTION_POLICIES[action];
+  if (policy.gate && !config.gate) return { status: "unavailable" };
   const headerList = deps.headers ?? (await requestHeaders());
   const ip = clientIp(headerList, { onVercel: config.onVercel });
 
@@ -61,6 +65,6 @@ export async function guardAction(
     }
   }
 
-  const gate = policy.gate && config.gate ? mintGateToken(config.gate, action as GateAction) : null;
-  return { status: "allowed", captchaToken, gate };
+  const permit = policy.gate && config.gate ? createSubmissionPermit(config.gate, action as GateAction) : null;
+  return { status: "allowed", captchaToken, permit };
 }

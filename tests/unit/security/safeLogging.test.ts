@@ -3,7 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, type FakeSupabase } from '../support/fakeSupabase';
 
 // Abuse protection is tested in tests/unit/abuse; here it always allows.
-vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', gate: null }) }));
+vi.mock('@/features/abuse/guard', () => ({
+  guardAction: async (action: string) => ({
+    status: 'allowed',
+    permit:
+      action === 'contact'
+        ? (await import('@/features/submissions/permit')).createSubmissionPermit({ keyId: 'k1', key: Buffer.alloc(32) }, 'contact')
+        : null,
+  }),
+}));
 
 
 // Every Server Action, the session check and the proxy log failures without

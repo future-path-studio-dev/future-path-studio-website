@@ -137,7 +137,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 ### 4.5 Provider outage behaviour (no silent fail-open)
 
-- **Upstash.** `@upstash/ratelimit` **allows** the request when its timeout expires (`success: true`, `reason: "timeout"`). The wrapper must treat `reason === "timeout"`, a thrown error and a missing result as **unavailable**, never as allowed.
+- **Upstash.** Implemented on the REST API directly (no SDK: `@upstash/ratelimit` **allows** the request when its timeout expires). A timeout, error, quota error or odd response is **unavailable**, never allowed. Full table: `PROVIDER_CONFIGURATION.md` §6.
 - **When the limiter is unavailable, every protected action fails closed:**
   - **Auth actions** show the existing "Something went wrong. Please try again."
   - **Public submissions** show "We can't accept the form right now. Please try again shortly, or contact us directly using the details on this page." The visitor's input is kept in the form. The visitor is told; nothing is silently dropped or silently accepted.
@@ -207,22 +207,14 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 ## 7. Deployment order
 
-1. Approval of providers, accounts, budget cap and limits.
-2. Create the Turnstile widgets (dev domain, production) and the Upstash database (region close to the Vercel functions). Set a budget cap.
-3. Add the Vercel environment variables per environment. Preview uses the Turnstile test keys.
-4. Merge and deploy the code (widgets, token forwarding, siteverify, limiter). Supabase CAPTCHA is still **off**; the auth forms send tokens that Supabase ignores.
-5. Smoke-test on Preview and dev.
-6. Turn on Supabase CAPTCHA for dev. Run the smoke test again.
-7. Production: deploy, then turn on Supabase CAPTCHA, then run the smoke test.
+Superseded by `PUBLIC_SUBMISSION_SECURITY.md` §8 (database gate first, then keys and providers, then the app, then Supabase CAPTCHA) and `PROVIDER_CONFIGURATION.md` §3–4.
 
 ## 8. Rollback
 
-- **CAPTCHA breaks auth.** Turn **off** Supabase CAPTCHA in the dashboard first (immediate). Then roll back the deployment if the widget itself is at fault.
-- **Limiter blocks real users.** Raise the limits by redeploying with new numbers, or roll back to the previous deployment in Vercel.
-  - There is no runtime "off" switch by default, so protection cannot be disabled silently.
-  - An explicit emergency switch is a separate client decision. If chosen, it must log loudly on every request while it is on.
-- **Upstash outage.** Actions fail closed (§4.5). Recovery is automatic when Upstash returns. If the outage lasts, the options are a Vercel rollback to a build before S2, which is a deliberate operator action and must be recorded, or switching to a new Upstash database.
-- **Removing the providers entirely.** Turn off Supabase CAPTCHA, deploy without the widgets and limiter, delete the environment variables, then delete the Turnstile widgets and the Upstash database.
+- **CAPTCHA breaks auth.** Turn **off** Supabase CAPTCHA in the dashboard first (immediate), then roll back the deployment if the widget itself is at fault.
+- **Limiter blocks real users.** Redeploy with corrected limits, or roll back the deployment. There is no runtime "off" switch.
+- **Upstash outage.** Actions fail closed; recovery is automatic. A rollback to a build without S1/S2 is a recorded operator decision; it does not reopen public submissions (the database gate stays enforced).
+- **Database gate.** See `PUBLIC_SUBMISSION_SECURITY.md` §7: the emergency rollback closes public inserts and never reopens them.
 
 ## 9. Sources (checked 28 December 2026)
 

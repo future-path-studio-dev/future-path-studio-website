@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, RedirectSignal, unconfirmedUser, type FakeSupabase } from '../support/fakeSupabase';
 
 // Abuse protection is tested in tests/unit/abuse; here it always allows.
-vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', gate: null }) }));
+vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', permit: null }) }));
 
 
 // The Server Actions run against the real Supabase provider with fake Supabase

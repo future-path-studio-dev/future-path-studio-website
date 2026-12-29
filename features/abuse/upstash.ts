@@ -3,10 +3,12 @@ import type { RateLimiter, RateLimitResult } from "./types";
 
 // Fixed-window rate limiter on the Upstash Redis REST API, without an SDK
 // dependency. One atomic transaction (POST /multi-exec) per check:
-//   INCR key; PEXPIRE key <window> NX; PTTL key
-// The first attempt in a window creates the key and starts its expiry; later
-// attempts only count. (`PEXPIRE … NX` needs Redis 7+; Upstash implements the
-// Redis protocol up to 8.x — confirm on the approved database before launch.)
+//   SET key 0 PX <window> NX; INCR key; PTTL key
+// The first attempt in a window creates the key with its expiry; INCR keeps
+// that expiry, so later attempts only count. SET … PX … NX has been in Redis
+// since 2.6.12 (an earlier draft used PEXPIRE … NX, which needs Redis 7 and
+// which Upstash does not document; an unsupported command would discard the
+// whole transaction and refuse every protected action).
 //
 // Unlike @upstash/ratelimit, whose timeout lets the request through, every
 // failure here is "unavailable": a timeout, network error, non-200 status, a
@@ -25,8 +27,8 @@ export function createUpstashRateLimiter({ url, token, timeoutMs = 1000, fetchIm
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: JSON.stringify([
+            ["SET", key, "0", "PX", String(windowSeconds * 1000), "NX"],
             ["INCR", key],
-            ["PEXPIRE", key, String(windowSeconds * 1000), "NX"],
             ["PTTL", key],
           ]),
           signal: AbortSignal.timeout(timeoutMs),
@@ -46,7 +48,7 @@ export function createUpstashRateLimiter({ url, token, timeoutMs = 1000, fetchIm
         console.error("Rate limiter returned an unexpected response");
         return { status: "unavailable" };
       }
-      const [count, , ttl] = body.map((entry) =>
+      const [, count, ttl] = body.map((entry) =>
         entry && typeof entry === "object" && "result" in entry && !("error" in entry) ? (entry as { result: unknown }).result : undefined,
       );
       if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || typeof ttl !== "number") {

@@ -1,5 +1,15 @@
 -- RLS, grant, trigger and constraint tests for
--- supabase/migrations/20261127000000_initial_schema.sql
+-- supabase/migrations/20261127000000_initial_schema.sql, with the submission
+-- gate (20261229000000_submission_gate.sql) applied on top.
+--
+-- Since the gate, anon and authenticated can no longer insert enquiries or
+-- consultation requests directly. Legitimate submissions in this suite go
+-- through the authorised path (the submit_* RPCs, with a token minted by
+-- rls_test.mint exactly as the server does); scenarios the RPCs cannot
+-- express (a resource enquiry by id with a message, the legacy source value,
+-- widened grants) consume a gate for the same values first with
+-- rls_test.open_gate, which is what the INSERT policy requires. Every former
+-- direct-insert check also has an explicit "refused without a gate" twin.
 --
 -- Run as a SUPERUSER on a disposable database where the migration has been
 -- applied (see docs/rls-policy-proposal.md, "Testing the migration").
@@ -156,11 +166,41 @@ EXCEPTION WHEN OTHERS THEN
     RETURN SQLERRM;
 END $$;
 
+-- Submission gate helpers. mint() plays the Next.js server: it signs a v2
+-- token for the CURRENT identity and the given values with the test key.
+-- SECURITY DEFINER only so API roles can call it (they cannot read the key).
+CREATE FUNCTION rls_test.mint(p_action TEXT, p_payload TEXT[]) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+    v_key BYTEA;
+    v_exp TEXT := (floor(extract(epoch FROM now()))::bigint + 60)::text;
+    v_nonce TEXT := gen_random_uuid()::text;
+    v_sub TEXT := coalesce(auth.uid()::text, 'anon');
+BEGIN
+    SELECT k.secret INTO STRICT v_key FROM private.submission_gate_keys AS k WHERE k.key_id = 'rlstest';
+    RETURN format('v2.rlstest.%s.%s.%s.%s', p_action, v_exp, v_nonce,
+        encode(extensions.hmac(convert_to(concat_ws('|', 'v2', 'rlstest', p_action, v_exp, v_nonce, v_sub,
+            private.submission_payload_digest(p_payload)), 'UTF8'), v_key, 'sha256'), 'hex'));
+END $$;
+-- Consumes a gate for these values as the current identity (like the first
+-- statement of a submit_* RPC), so the next matching insert is authorised.
+CREATE FUNCTION rls_test.open_gate(p_action TEXT, p_payload TEXT[]) RETURNS VOID LANGUAGE sql AS $$
+    SELECT private.consume_submission_gate(rls_test.mint(p_action, p_payload), p_action, p_payload)
+$$;
+-- Removes consumed gates (the whole suite is one transaction; production
+-- requests never share one).
+CREATE FUNCTION rls_test.reset_gates() RETURNS VOID LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+    DELETE FROM private.submission_gate_uses
+$$;
+GRANT EXECUTE ON FUNCTION rls_test.mint(TEXT, TEXT[]), rls_test.open_gate(TEXT, TEXT[]), rls_test.reset_gates() TO PUBLIC;
+
 -- ---------------------------------------------------------------------------
 -- Fixtures (as a trusted role)
 -- ---------------------------------------------------------------------------
 
 SELECT rls_test.act_as('superuser');
+
+INSERT INTO private.submission_gate_keys (key_id, secret) VALUES ('rlstest', extensions.gen_random_bytes(32));
 
 INSERT INTO public.services (id, title, slug, is_published) VALUES
     ('5e000000-0000-0000-0000-000000000001', 'RTO Compliance Consulting', 'rto-compliance-consulting', true),
@@ -204,7 +244,8 @@ SELECT rls_test.equals($$
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN unnest(ARRAY['anon','authenticated']) AS r
     WHERE n.nspname = 'public' AND has_function_privilege(r, p.oid, 'EXECUTE')
-$$, 'is_admin:authenticated', 'anon can execute no public function; authenticated only is_admin()');
+$$, 'is_admin:authenticated,submit_consultation_request:anon,submit_consultation_request:authenticated,submit_contact_enquiry:anon,submit_contact_enquiry:authenticated,submit_resource_enquiry:authenticated',
+   'anon can execute only the contact and booking submission RPCs; authenticated also is_admin() and the resource enquiry RPC (changed by the gate: was is_admin only)');
 
 SELECT rls_test.equals($$
     SELECT count(*) FROM pg_policies
@@ -344,16 +385,35 @@ SELECT rls_test.fails('SELECT * FROM public.saved_resources', 'anon cannot read 
 SELECT rls_test.fails('SELECT * FROM auth.users', 'anon cannot read auth.users', '42501');
 SELECT rls_test.fails('SELECT public.is_admin()', 'anon cannot execute is_admin()', '42501');
 
-SELECT rls_test.succeeds($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', 'Vera', 'Visitor', 'vera@example.com', 'anon-contact', 'Hello')
-$$, 'anon can submit a contact enquiry with the frontend source value contact-page');
-
 SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
     VALUES ('contact-page', 'Vera', 'Visitor', 'vera@example.com', 'anon-contact', 'Hello')
+$$, 'anon: a direct contact insert without a gate is refused', '42501');
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
+    SELECT 'contact_page', 'Bulk', 'Bot', 'bot@example.com', 'anon-bulk', 'spam' FROM generate_series(1, 500)
+$$, 'anon: a direct bulk insert of 500 contact enquiries is refused', '42501');
+
+SELECT rls_test.succeeds($$
+    SELECT public.submit_contact_enquiry(
+        rls_test.mint('contact', ARRAY['Vera', 'Visitor', 'vera@example.com', 'anon-contact', 'Hello']),
+        'Vera', 'Visitor', 'vera@example.com', 'anon-contact', 'Hello')
+$$, 'anon can submit a contact enquiry through submit_contact_enquiry');
+
+-- The trigger still maps the frontend value "contact-page" (gate for the same values).
+SELECT rls_test.open_gate('contact', ARRAY['Vera', 'Visitor', 'vera@example.com', 'anon-contact-legacy', 'Hello']);
+SELECT rls_test.succeeds($$
+    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
+    VALUES ('contact-page', 'Vera', 'Visitor', 'vera@example.com', 'anon-contact-legacy', 'Hello')
+$$, 'the frontend source value contact-page is still normalised (gated insert)');
+
+SELECT rls_test.open_gate('contact', ARRAY['Vera', 'Visitor', 'vera@example.com', 'anon-returning', 'Hello']);
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
+    VALUES ('contact_page', 'Vera', 'Visitor', 'vera@example.com', 'anon-returning', 'Hello')
     RETURNING id
-$$, 'anon cannot read back what it inserted (RETURNING needs SELECT)', '42501');
+$$, 'anon cannot read back what it inserted (RETURNING needs SELECT), even with a valid gate', '42501');
+SELECT rls_test.reset_gates();
 
 -- Privileged values: the insert must either be refused or stored safely.
 SELECT rls_test.error_of($$
@@ -380,16 +440,30 @@ SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, resource_slug, message)
     VALUES ('resource', 'compliance-starter-kits-for-new-rtos', 'x')
 $$, 'anon cannot submit a resource enquiry');
-
-SELECT rls_test.succeeds($$
-    INSERT INTO public.consultation_requests (service_id, first_name, last_name, email, phone, preferred_date, message)
-    VALUES ('5e000000-0000-0000-0000-000000000001', 'Vera', 'Visitor', 'vera@example.com', '0400 000 000', '2027-01-15', 'anon-consult')
-$$, 'anon can submit a consultation request for a published service');
+SELECT rls_test.fails($$
+    SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['compliance-starter-kits-for-new-rtos']), 'compliance-starter-kits-for-new-rtos')
+$$, 'anon cannot execute submit_resource_enquiry, even with a token', '42501');
+SELECT rls_test.open_gate('resource_enquiry', ARRAY['compliance-starter-kits-for-new-rtos']);
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, resource_slug) VALUES ('resource', 'compliance-starter-kits-for-new-rtos')
+$$, 'anon cannot submit a resource enquiry even with a consumed gate (sign-in still required)', '42501');
+SELECT rls_test.reset_gates();
 
 SELECT rls_test.fails($$
-    INSERT INTO public.consultation_requests (service_id, first_name, last_name, email)
-    VALUES ('5e000000-0000-0000-0000-000000000002', 'Vera', 'Visitor', 'vera@example.com')
-$$, 'anon cannot request a consultation for an unpublished service');
+    INSERT INTO public.consultation_requests (service_id, first_name, last_name, email, phone, preferred_date, message)
+    VALUES ('5e000000-0000-0000-0000-000000000001', 'Vera', 'Visitor', 'vera@example.com', '0400 000 000', '2027-01-15', 'anon-consult')
+$$, 'anon: a direct booking insert without a gate is refused', '42501');
+SELECT rls_test.succeeds($$
+    SELECT public.submit_consultation_request(
+        rls_test.mint('booking', ARRAY['5e000000-0000-0000-0000-000000000001', 'Vera', 'Visitor', 'vera@example.com', '0400 000 000', '2027-01-15', 'anon-consult']),
+        '5e000000-0000-0000-0000-000000000001', 'Vera', 'Visitor', 'vera@example.com', '0400 000 000', '2027-01-15', 'anon-consult')
+$$, 'anon can submit a consultation request for a published service through submit_consultation_request');
+
+SELECT rls_test.fails($$
+    SELECT public.submit_consultation_request(
+        rls_test.mint('booking', ARRAY['5e000000-0000-0000-0000-000000000002', 'Vera', 'Visitor', 'vera@example.com', NULL, NULL, NULL]),
+        '5e000000-0000-0000-0000-000000000002', 'Vera', 'Visitor', 'vera@example.com', NULL, NULL, NULL)
+$$, 'anon cannot request a consultation for an unpublished service, even with a valid token', '22023');
 
 SELECT rls_test.fails($$UPDATE public.enquiries SET status = 'resolved'$$, 'anon cannot update enquiry status', '42501');
 SELECT rls_test.fails($$INSERT INTO public.services (title, slug) VALUES ('x', 'x')$$, 'anon cannot create services', '42501');
@@ -451,10 +525,15 @@ SELECT rls_test.affects($$UPDATE public.profiles SET first_name = 'Hacked' WHERE
 SELECT rls_test.fails($$UPDATE public.profiles SET first_name = '   ' WHERE id = auth.uid()$$,
     'a blank first name is rejected', '23514');
 
-SELECT rls_test.succeeds($$
+SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
     VALUES ('contact-page', 'Alicia', 'Anderson', 'a@example.com', 'a-contact', 'From A')
-$$, 'client can submit a contact enquiry');
+$$, 'client: a direct contact insert without a gate is refused', '42501');
+SELECT rls_test.succeeds($$
+    SELECT public.submit_contact_enquiry(
+        rls_test.mint('contact', ARRAY['Alicia', 'Anderson', 'a@example.com', 'a-contact', 'From A']),
+        'Alicia', 'Anderson', 'a@example.com', 'a-contact', 'From A')
+$$, 'client can submit a contact enquiry through submit_contact_enquiry');
 
 SELECT rls_test.error_of($$
     INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message, user_id)
@@ -462,33 +541,51 @@ SELECT rls_test.error_of($$
 $$);
 
 -- Resource enquiry exactly as the current EnquiryDialog can send it: only the slug.
-SELECT rls_test.succeeds($$
+SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, resource_slug) VALUES ('resource', 'compliance-starter-kits-for-new-rtos')
-$$, 'client can submit a resource enquiry with only the resource slug (current dialog)');
+$$, 'client: a direct resource enquiry without a gate is refused', '42501');
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, resource_slug) SELECT 'resource', 'compliance-starter-kits-for-new-rtos' FROM generate_series(1, 100)
+$$, 'client: a direct bulk insert of 100 resource enquiries is refused', '42501');
+SELECT rls_test.succeeds($$
+    SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['compliance-starter-kits-for-new-rtos']), 'compliance-starter-kits-for-new-rtos')
+$$, 'client can submit a resource enquiry with only the resource slug, through submit_resource_enquiry (current dialog)');
 
+-- By id with a message: not expressible through the RPC (slug only); a gate
+-- for the resource's slug authorises it, and the trigger still resolves the
+-- resource and replaces the client-supplied name and email.
+SELECT rls_test.open_gate('resource_enquiry', ARRAY['llnd-support-resources']);
 SELECT rls_test.succeeds($$
     INSERT INTO public.enquiries (source, resource_id, message, first_name, email)
     VALUES ('resource', '7e000000-0000-0000-0000-000000000002', 'Need LLND help', 'Spoofed', 'spoof@example.com')
-$$, 'client can submit a resource enquiry by id with a message');
+$$, 'client can submit a resource enquiry by id with a message (gate for that resource)');
+SELECT rls_test.reset_gates();
 
 SELECT rls_test.fails($$
-    INSERT INTO public.enquiries (source, resource_slug) VALUES ('resource', 'draft-resource')
-$$, 'client cannot enquire about an unpublished resource');
+    SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['draft-resource']), 'draft-resource')
+$$, 'client cannot enquire about an unpublished resource, even with a valid token', '22023');
 
+SELECT rls_test.open_gate('resource_enquiry', ARRAY['llnd-support-resources']);
 SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, resource_id, resource_slug)
     VALUES ('resource', '7e000000-0000-0000-0000-000000000001', 'llnd-support-resources')
-$$, 'a resource id and slug that point to different resources are rejected');
+$$, 'a resource id and slug that point to different resources are rejected (gate for the slug)', '22023');
+SELECT rls_test.reset_gates();
 
 SELECT rls_test.ok(
-    rls_test.error_of($$INSERT INTO public.enquiries (source, resource_slug) VALUES ('resource', 'draft-resource')$$)
-    = rls_test.error_of($$INSERT INTO public.enquiries (source, resource_slug) VALUES ('resource', 'no-such-resource')$$),
+    rls_test.error_of($$SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['draft-resource']), 'draft-resource')$$)
+    = rls_test.error_of($$SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['no-such-resource']), 'no-such-resource')$$),
     'unpublished and non-existent resources give the same error (no existence leak)');
 
-SELECT rls_test.succeeds($$
+SELECT rls_test.fails($$
     INSERT INTO public.consultation_requests (service_id, first_name, last_name, email, message)
     VALUES ('5e000000-0000-0000-0000-000000000001', 'Alicia', 'Anderson', 'a@example.com', 'a-consult')
-$$, 'client can submit a consultation request');
+$$, 'client: a direct booking insert without a gate is refused', '42501');
+SELECT rls_test.succeeds($$
+    SELECT public.submit_consultation_request(
+        rls_test.mint('booking', ARRAY['5e000000-0000-0000-0000-000000000001', 'Alicia', 'Anderson', 'a@example.com', NULL, NULL, 'a-consult']),
+        '5e000000-0000-0000-0000-000000000001', 'Alicia', 'Anderson', 'a@example.com', NULL, NULL, 'a-consult')
+$$, 'client can submit a consultation request through submit_consultation_request');
 
 SELECT rls_test.succeeds($$
     INSERT INTO public.saved_resources (resource_id) VALUES ('7e000000-0000-0000-0000-000000000001'), ('7e000000-0000-0000-0000-000000000002')
@@ -632,39 +729,38 @@ $$, '0|3', 'deleting a user removes the profile but keeps their enquiries, unlin
 
 SELECT rls_test.act_as('anon');
 
-SELECT rls_test.fails($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', 'V', 'V', 'not-an-email', 's', 'm')
-$$, 'an invalid email address is rejected', '23514');
-SELECT rls_test.fails(format($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', 'V', 'V', 'v@example.com', %L, 'm')
-$$, repeat('s', 151)), 'a 151-character subject is rejected', '23514');
-SELECT rls_test.fails(format($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', 'V', 'V', 'v@example.com', 's', %L)
-$$, repeat('m', 5001)), 'a 5001-character message is rejected', '23514');
-SELECT rls_test.succeeds(format($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', %L, %L, 'v@example.com', %L, %L)
-$$, repeat('f', 100), repeat('l', 100), repeat('s', 150), repeat('m', 5000)), 'values at the frontend maximum lengths are accepted');
-SELECT rls_test.fails($$
-    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
-    VALUES ('contact-page', '   ', 'V', 'v@example.com', 's', 'm')
-$$, 'a whitespace-only first name is rejected', '23514');
+-- Through the RPC with VALID tokens, so the CHECK constraint (not the gate) is
+-- what refuses each one.
+SELECT rls_test.fails($$SELECT public.submit_contact_enquiry(rls_test.mint('contact', ARRAY['V', 'V', 'not-an-email', 's', 'm']), 'V', 'V', 'not-an-email', 's', 'm')$$,
+    'an invalid email address is rejected', '23514');
+SELECT rls_test.fails(format($$SELECT public.submit_contact_enquiry(rls_test.mint('contact', ARRAY['V', 'V', 'v@example.com', %1$L, 'm']), 'V', 'V', 'v@example.com', %1$L, 'm')$$, repeat('s', 151)),
+    'a 151-character subject is rejected', '23514');
+SELECT rls_test.fails(format($$SELECT public.submit_contact_enquiry(rls_test.mint('contact', ARRAY['V', 'V', 'v@example.com', 's', %1$L]), 'V', 'V', 'v@example.com', 's', %1$L)$$, repeat('m', 5001)),
+    'a 5001-character message is rejected', '23514');
+SELECT rls_test.succeeds(format($$SELECT public.submit_contact_enquiry(rls_test.mint('contact', ARRAY[%1$L, %2$L, 'v@example.com', %3$L, %4$L]), %1$L, %2$L, 'v@example.com', %3$L, %4$L)$$, repeat('f', 100), repeat('l', 100), repeat('s', 150), repeat('m', 5000)),
+    'values at the frontend maximum lengths are accepted');
+SELECT rls_test.fails($$SELECT public.submit_contact_enquiry(rls_test.mint('contact', ARRAY['   ', 'V', 'v@example.com', 's', 'm']), '   ', 'V', 'v@example.com', 's', 'm')$$,
+    'a whitespace-only first name is rejected', '23514');
+-- Not expressible through the RPC (it fixes the source): gated direct inserts.
+SELECT rls_test.open_gate('contact', ARRAY['V', 'V', 'v@example.com', 's', 'm']);
 SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message)
     VALUES ('newsletter', 'V', 'V', 'v@example.com', 's', 'm')
-$$, 'an unknown source is rejected');
+$$, 'an unknown source is rejected (even with a gate for the same values)');
 SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, resource_slug, first_name, last_name, email, subject, message)
     VALUES ('contact-page', 'llnd-support-resources', 'V', 'V', 'v@example.com', 's', 'm')
-$$, 'a contact enquiry cannot carry a resource');
+$$, 'a contact enquiry cannot carry a resource (even with a gate for the same values)');
+SELECT rls_test.reset_gates();
 SELECT rls_test.fails(format($$
-    INSERT INTO public.consultation_requests (first_name, last_name, email, phone) VALUES ('V', 'V', 'v@example.com', %L)
+    SELECT public.submit_consultation_request(
+        rls_test.mint('booking', ARRAY['5e000000-0000-0000-0000-000000000003', 'V', 'V', 'v@example.com', %1$L, NULL, NULL]),
+        '5e000000-0000-0000-0000-000000000003', 'V', 'V', 'v@example.com', %1$L, NULL, NULL)
 $$, repeat('1', 41)), 'a 41-character phone number is rejected', '23514');
 SELECT rls_test.fails($$
-    INSERT INTO public.consultation_requests (first_name, last_name, email) VALUES ('V', 'V', 'bad email@example.com')
+    SELECT public.submit_consultation_request(
+        rls_test.mint('booking', ARRAY['5e000000-0000-0000-0000-000000000003', 'V', 'V', 'bad email@example.com', NULL, NULL, NULL]),
+        '5e000000-0000-0000-0000-000000000003', 'V', 'V', 'bad email@example.com', NULL, NULL, NULL)
 $$, 'an email address with a space is rejected', '23514');
 
 -- ---------------------------------------------------------------------------
@@ -677,15 +773,25 @@ GRANT INSERT ON public.enquiries, public.consultation_requests TO anon;
 GRANT UPDATE ON public.profiles TO authenticated;
 
 SELECT rls_test.act_as('anon');
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message, status, created_at, user_id)
+    VALUES ('contact-page', 'W', 'W', 'w@example.com', 'widened-grant', 'x', 'resolved', '2000-01-01',
+            '00000000-0000-0000-0000-00000000000b')
+$$, 'widened grant: the gate still refuses an ungated insert', '42501');
+-- With a gate for the ordinary values (the worst case: a server-minted token
+-- plus a widened grant), the triggers still overwrite the privileged columns.
+SELECT rls_test.open_gate('contact', ARRAY['W', 'W', 'w@example.com', 'widened-grant', 'x']);
 SELECT rls_test.succeeds($$
     INSERT INTO public.enquiries (source, first_name, last_name, email, subject, message, status, created_at, user_id)
     VALUES ('contact-page', 'W', 'W', 'w@example.com', 'widened-grant', 'x', 'resolved', '2000-01-01',
             '00000000-0000-0000-0000-00000000000b')
-$$, 'widened grant: anon enquiry with privileged values is accepted...');
+$$, 'widened grant: anon enquiry with privileged values is accepted (gated)...');
+SELECT rls_test.open_gate('booking', ARRAY[NULL, 'W', 'W', 'w@example.com', NULL, NULL, 'widened-grant']);
 SELECT rls_test.succeeds($$
     INSERT INTO public.consultation_requests (first_name, last_name, email, message, status, created_at, user_id)
     VALUES ('W', 'W', 'w@example.com', 'widened-grant', 'completed', '2000-01-01', '00000000-0000-0000-0000-00000000000b')
-$$, 'widened grant: anon consultation with privileged values is accepted...');
+$$, 'widened grant: anon consultation with privileged values is accepted (gated)...');
+SELECT rls_test.reset_gates();
 
 SELECT rls_test.act_as('client_b');
 SELECT rls_test.fails($$UPDATE public.profiles SET role = 'admin' WHERE id = auth.uid()$$,

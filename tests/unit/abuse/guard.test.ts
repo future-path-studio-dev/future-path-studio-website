@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('next/headers', () => ({
@@ -9,7 +9,8 @@ vi.mock('next/headers', () => ({
 
 const { buildAbuseConfig } = await import('@/features/abuse/config');
 const { guardAction } = await import('@/features/abuse/guard');
-const { mintGateToken, readGateKey } = await import('@/features/submissions/gateToken');
+const { mintGateToken, payloadDigest, readGateKey } = await import('@/features/submissions/gateToken');
+const { isSubmissionPermit } = await import('@/features/submissions/permit');
 import type { AbuseConfig } from '@/features/abuse/config';
 import type { CaptchaResult, RateLimitResult } from '@/features/abuse/types';
 
@@ -30,7 +31,7 @@ function enforcing(overrides: { limiter?: (key: string, limit: number) => RateLi
     limiter: { consume },
     captcha: { verify },
     keySecret: 'k'.repeat(32),
-    gate: overrides.gate ? { keyId: 'k1', key: Buffer.from(GATE_HEX, 'hex') } : null,
+    gate: overrides.gate === false ? null : { keyId: 'k1', key: Buffer.from(GATE_HEX, 'hex') },
     onVercel: true,
   };
   return { config, consume, verify };
@@ -42,11 +43,15 @@ describe('guardAction', () => {
     expect(result).toEqual({ status: 'unavailable' });
   });
 
-  it('allows a contact submission after rate limit and CAPTCHA, and issues a gate when configured', async () => {
-    const { config, consume, verify } = enforcing({ gate: true });
+  it('allows a contact submission after rate limit and CAPTCHA, and issues a single-use permit for its action', async () => {
+    const { config, consume, verify } = enforcing();
     const result = await guardAction('contact', { captchaToken: 'tok' }, { config, headers: vercelHeaders });
     expect(result.status).toBe('allowed');
-    expect(result.status === 'allowed' && result.gate).toMatch(/^v1\.k1\.contact\.\d{10}\.[0-9a-f-]{36}\.[0-9a-f]{64}$/);
+    const permit = result.status === 'allowed' ? result.permit : null;
+    expect(isSubmissionPermit(permit)).toBe(true);
+    expect(permit?.action).toBe('contact');
+    expect(permit?.mint({ subject: 'anon', payload: ['a'] })).toMatch(/^v2\.k1\.contact\.\d{10}\.[0-9a-f-]{36}\.[0-9a-f]{64}$/);
+    expect(() => permit?.mint({ subject: 'anon', payload: ['a'] })).toThrow('already used');
     expect(consume).toHaveBeenCalledTimes(1);
     expect(verify).toHaveBeenCalledWith({ token: 'tok', action: 'contact', remoteIp: '203.0.113.7' });
   });
@@ -90,10 +95,20 @@ describe('guardAction', () => {
     expect(await guardAction('sign_in', { email: 'a@example.com', captchaToken: 'tok' }, { config, headers: vercelHeaders })).toEqual({
       status: 'allowed',
       captchaToken: 'tok',
-      gate: null,
+      permit: null,
     });
     expect(await guardAction('register', { captchaToken: 'x'.repeat(2049) }, { config, headers: vercelHeaders })).toEqual({ status: 'captcha_failed' });
     expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('refuses public submissions without a gate key (the database would refuse the write), but not auth actions', async () => {
+    const { config, consume, verify } = enforcing({ gate: false });
+    for (const action of ['contact', 'booking', 'resource_enquiry'] as const) {
+      expect(await guardAction(action, { userId: 'u1', captchaToken: 't' }, { config, headers: vercelHeaders })).toEqual({ status: 'unavailable' });
+    }
+    expect(consume).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect((await guardAction('sign_in', { email: 'a@example.com' }, { config, headers: vercelHeaders })).status).toBe('allowed');
   });
 
   it('refuses rather than skipping a limit when the identity is missing', async () => {
@@ -139,7 +154,7 @@ describe('buildAbuseConfig', () => {
     expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'production' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('enforcing');
   });
-  it('enforces with a complete configuration; the gate key is optional but must be valid when set', () => {
+  it('enforces with a complete configuration; the gate key may be absent (public submissions are then refused) but must be valid when set', () => {
     expect(buildAbuseConfig({ ...full, NODE_ENV: 'production', VERCEL: '1' })).toMatchObject({ mode: 'enforcing', onVercel: true, gate: null });
     expect(buildAbuseConfig({ ...full, SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: 'abc' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ ...full, SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: GATE_HEX })).toMatchObject({ mode: 'enforcing', gate: { keyId: 'k1' } });
@@ -147,12 +162,25 @@ describe('buildAbuseConfig', () => {
 });
 
 describe('gate token', () => {
-  it('is signed exactly as the database verifies it', () => {
+  it('is signed exactly as the database verifies it (v2: action, expiry, nonce, subject and payload digest)', () => {
     const key = readGateKey({ SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: GATE_HEX });
     if (!key || key === 'invalid') throw new Error('key');
-    const token = mintGateToken(key, 'booking', { nowSeconds: 1_800_000_000, nonce: '11111111-2222-4333-8444-555555555555' });
-    const payload = 'v1.k1.booking.1800000060.11111111-2222-4333-8444-555555555555';
-    expect(token).toBe(`${payload}.${createHmac('sha256', Buffer.from(GATE_HEX, 'hex')).update(payload).digest('hex')}`);
+    const payload = ['svc', 'Ana', null, 'Zoë'];
+    const nonce = '11111111-2222-4333-8444-555555555555';
+    const token = mintGateToken(key, 'booking', { subject: 'anon', payload }, { nowSeconds: 1_800_000_000, nonce });
+    const digest = payloadDigest(payload);
+    // NULL -> "~"; lengths are UTF-8 bytes ("Zoë" is 4 bytes).
+    expect(digest).toBe(createHash('sha256').update('3:svc|3:Ana|~|4:Zoë').digest('hex'));
+    const message = `v2|k1|booking|1800000060|${nonce}|anon|${digest}`;
+    expect(token).toBe(`v2.k1.booking.1800000060.${nonce}.${createHmac('sha256', Buffer.from(GATE_HEX, 'hex')).update(message).digest('hex')}`);
+    // The token carries no subject, values or digest.
+    expect(token).not.toContain('Ana');
+    expect(token).not.toContain(digest);
+  });
+  it('length-prefixes fields so shifted boundaries give different digests', () => {
+    expect(payloadDigest(['Gate|X', 'Anon'])).not.toBe(payloadDigest(['Gate', 'X|Anon']));
+    expect(payloadDigest([null])).not.toBe(payloadDigest(['']));
+    expect(payloadDigest(['~'])).not.toBe(payloadDigest([null]));
   });
   it('rejects malformed key settings', () => {
     expect(readGateKey({})).toBeNull();

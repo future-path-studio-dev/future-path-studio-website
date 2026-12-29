@@ -128,9 +128,9 @@ describe('Turnstile verifier', () => {
 
 describe('Upstash REST rate limiter', () => {
   const config = { url: 'https://example-db.upstash.io/', token: 'rest-token' };
-  const counts = (count: number, ttl = 59000) => json([{ result: count }, { result: count === 1 ? 1 : 0 }, { result: ttl }]);
+  const counts = (count: number, ttl = 59000) => json([{ result: count === 1 ? 'OK' : null }, { result: count }, { result: ttl }]);
 
-  it('sends one atomic INCR / PEXPIRE NX / PTTL transaction with the bearer token', async () => {
+  it('sends one atomic SET PX NX / INCR / PTTL transaction with the bearer token', async () => {
     const fetchImpl = vi.fn(async () => counts(1));
     const limiter = createUpstashRateLimiter({ ...config, fetchImpl });
     expect(await limiter.consume('fps:rl:v1:contact:ip:abc', 5, 3600)).toEqual({ status: 'allowed' });
@@ -138,8 +138,8 @@ describe('Upstash REST rate limiter', () => {
     expect(url).toBe('https://example-db.upstash.io/multi-exec');
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer rest-token');
     expect(JSON.parse(String(init.body))).toEqual([
+      ['SET', 'fps:rl:v1:contact:ip:abc', '0', 'PX', '3600000', 'NX'],
       ['INCR', 'fps:rl:v1:contact:ip:abc'],
-      ['PEXPIRE', 'fps:rl:v1:contact:ip:abc', '3600000', 'NX'],
       ['PTTL', 'fps:rl:v1:contact:ip:abc'],
     ]);
   });
@@ -160,9 +160,9 @@ describe('Upstash REST rate limiter', () => {
       }) as typeof fetch,
       async () => json({ error: 'Unauthorized' }, 401),
       async () => json({ error: 'ERR max request size exceeded' }),
-      async () => json([{ error: 'ERR value is not an int' }, { result: 0 }, { result: 100 }]),
+      async () => json([{ result: null }, { error: 'ERR value is not an int' }, { result: 100 }]),
       async () => json([{ result: 1 }]),
-      async () => json([{ result: '1' }, { result: 1 }, { result: 100 }]),
+      async () => json([{ result: 'OK' }, { result: '1' }, { result: 100 }]),
     ];
     for (const fetchImpl of cases) {
       const limiter = createUpstashRateLimiter({ ...config, timeoutMs: 50, fetchImpl });
