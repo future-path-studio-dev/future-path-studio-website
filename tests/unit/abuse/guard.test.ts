@@ -148,11 +148,16 @@ describe('buildAbuseConfig', () => {
     expect(config).toEqual({ mode: 'misconfigured', problems: expect.arrayContaining(['UPSTASH_REDIS_REST_TOKEN missing']) });
     expect(JSON.stringify(config)).not.toContain('db.upstash.io');
   });
-  it('rejects a non-https store URL, a short key secret, and a Turnstile test secret in production', () => {
+  it('rejects a non-https store URL, a short key secret, and a Turnstile test secret on any Vercel deployment', () => {
     expect(buildAbuseConfig({ ...full, UPSTASH_REDIS_REST_URL: 'http://db.upstash.io' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ ...full, RATE_LIMIT_KEY_SECRET: 'short' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'production' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('enforcing');
+    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL: '1' }).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({ ...full, NEXT_PUBLIC_TURNSTILE_SITE_KEY: '1x00000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({ ...full, NEXT_PUBLIC_TURNSTILE_SITE_KEY: '3x00000000000000000000FF', VERCEL: '1' }).mode).toBe('misconfigured');
+    // Local development and CI against the local stack may use the test keys.
+    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', NEXT_PUBLIC_TURNSTILE_SITE_KEY: '1x00000000000000000000AA' }).mode).toBe('enforcing');
   });
   it('enforces with a complete configuration; the gate key may be absent (public submissions are then refused) but must be valid when set', () => {
     expect(buildAbuseConfig({ ...full, NODE_ENV: 'production', VERCEL: '1' })).toMatchObject({ mode: 'enforcing', onVercel: true, gate: null });

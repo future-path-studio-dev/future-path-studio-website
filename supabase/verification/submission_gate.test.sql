@@ -144,6 +144,10 @@ INSERT INTO gate_test.tokens (name, token) VALUES
     ('booking_null_service', gate_test.mint('booking', 'anon', ARRAY[NULL, 'Gate', 'NoService', 'nosvc@example.test', NULL, to_char(current_date + 7, 'YYYY-MM-DD'), NULL])),
     ('resource1',       gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
     ('resource_c2',     gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
+    ('resource_msg',    gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
+    ('resource_subj',   gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
+    ('resource_both',   gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
+    ('resource_blank',  gate_test.mint('resource_enquiry', '00000000-0000-0000-0000-0000000000a1', ARRAY['gate-resource'])),
     ('resource_anon',   gate_test.mint('resource_enquiry', 'anon', ARRAY['gate-resource'])),
     ('expired',         gate_test.mint('contact', 'anon', gate_test.contact('S'), -5)),
     ('too_long',        gate_test.mint('contact', 'anon', gate_test.contact('S'), 600)),
@@ -338,6 +342,29 @@ SELECT gate_test.fails($$INSERT INTO public.enquiries (source, resource_slug) VA
     'another identity in the same transaction cannot use that gate', '42501');
 SELECT gate_test.act_as('superuser'); SELECT gate_test.reset();
 
+-- Resource enquiry text is fixed by the contract (slug only): a consumed,
+-- valid resource gate must not let the caller add its own subject or message.
+SELECT gate_test.act_as('client');
+SELECT gate_test.succeeds(format($$SELECT private.consume_submission_gate(%L, 'resource_enquiry', ARRAY['gate-resource'])$$, gate_test.tok('resource_msg')), 'client consumes a resource gate (custom message attempt)');
+SELECT gate_test.fails($$INSERT INTO public.enquiries (source, resource_slug, message) VALUES ('resource','gate-resource','Injected custom message')$$,
+    'resource enquiry with a custom message refused, even with a consumed gate', '42501');
+SELECT gate_test.act_as('superuser'); SELECT gate_test.reset();
+SELECT gate_test.act_as('client');
+SELECT gate_test.succeeds(format($$SELECT private.consume_submission_gate(%L, 'resource_enquiry', ARRAY['gate-resource'])$$, gate_test.tok('resource_subj')), 'client consumes a resource gate (custom subject attempt)');
+SELECT gate_test.fails($$INSERT INTO public.enquiries (source, resource_slug, subject) VALUES ('resource','gate-resource','Injected subject')$$,
+    'resource enquiry with a custom subject refused, even with a consumed gate', '42501');
+SELECT gate_test.act_as('superuser'); SELECT gate_test.reset();
+SELECT gate_test.act_as('client');
+SELECT gate_test.succeeds(format($$SELECT private.consume_submission_gate(%L, 'resource_enquiry', ARRAY['gate-resource'])$$, gate_test.tok('resource_both')), 'client consumes a resource gate (default-looking subject, custom message)');
+SELECT gate_test.fails($$INSERT INTO public.enquiries (source, resource_slug, subject, message) VALUES ('resource','gate-resource','Resource enquiry: Gate Resource','Sent with the button. Visit evil.example')$$,
+    'resource enquiry with the default subject but altered message refused', '42501');
+SELECT gate_test.act_as('superuser'); SELECT gate_test.reset();
+SELECT gate_test.act_as('client');
+SELECT gate_test.succeeds(format($$SELECT private.consume_submission_gate(%L, 'resource_enquiry', ARRAY['gate-resource'])$$, gate_test.tok('resource_blank')), 'client consumes a resource gate (blank text)');
+SELECT gate_test.succeeds($$INSERT INTO public.enquiries (source, resource_slug, subject, message) VALUES ('resource','gate-resource','  ','')$$,
+    'blank subject and message are replaced by the database defaults and accepted once');
+SELECT gate_test.act_as('superuser'); SELECT gate_test.reset();
+
 -- ---------------------------------------------------------------------------
 -- 7. Stored rows: identity and status from the database, refused rows absent
 -- ---------------------------------------------------------------------------
@@ -347,6 +374,11 @@ SELECT gate_test.equals($$SELECT coalesce(user_id::text, 'null') || '|' || statu
     '00000000-0000-0000-0000-0000000000a1|new', 'client enquiry owned by the client (from auth.uid(), not a parameter)');
 SELECT gate_test.equals($$SELECT user_id || '|' || resource_title || '|' || email FROM public.enquiries WHERE source = 'resource'$$,
     '00000000-0000-0000-0000-0000000000a1|Gate Resource|gate-client@example.test', 'resource enquiry: owner, title and email filled by the trigger');
+SELECT gate_test.equals($$SELECT string_agg(DISTINCT subject || '|' || message, ',') || '|' || count(*) FROM public.enquiries WHERE source = 'resource'$$,
+    'Resource enquiry: Gate Resource|Sent with the "Enquire About This Resource" button. No message was added.|2',
+    'resource enquiries carry only the database-derived subject and message (RPC + blank-text rows)');
+SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries WHERE message LIKE '%Injected%' OR subject = 'Injected subject' OR message LIKE '%evil.example%'$$,
+    '0', 'no custom resource-enquiry text was stored');
 SELECT gate_test.equals($$SELECT status || '|' || coalesce(user_id::text, 'null') FROM public.consultation_requests WHERE email = 'book@example.test'$$,
     'pending|null', 'anon booking stored as pending with no owner');
 SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries WHERE first_name IN ('A', 'Gate|X') OR last_name = 'X|Anon' OR subject IN ('Tampered subject', 'Other subject', 'Swap subject')$$,
@@ -358,11 +390,11 @@ SELECT gate_test.equals($$SELECT string_agg(subject || '=' || n, ',' ORDER BY su
 -- 8. Reads and admin updates are unchanged
 -- ---------------------------------------------------------------------------
 SELECT gate_test.act_as('client');
-SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries$$, '2', 'client reads only their own two enquiries');
+SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries$$, '3', 'client reads only their own three enquiries (contact + two resource enquiries)');
 SELECT gate_test.act_as('anon');
 SELECT gate_test.fails($$SELECT count(*) FROM public.enquiries$$, 'anon still cannot read enquiries', '42501');
 SELECT gate_test.act_as('admin');
-SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries$$, '6', 'admin reads all enquiries');
+SELECT gate_test.equals($$SELECT count(*)::text FROM public.enquiries$$, '7', 'admin reads all enquiries');
 SELECT gate_test.succeeds($$UPDATE public.consultation_requests SET status = 'confirmed' WHERE email = 'book@example.test'$$, 'admin can still update a booking status');
 SELECT gate_test.act_as('client');
 SELECT gate_test.equals($$WITH u AS (UPDATE public.enquiries SET status = 'resolved' RETURNING 1) SELECT count(*)::text FROM u$$, '0', 'client still cannot update a status');

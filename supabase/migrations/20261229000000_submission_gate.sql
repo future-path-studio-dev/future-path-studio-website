@@ -330,6 +330,14 @@ WITH CHECK (
             AND resource_id IS NOT NULL
             AND resource_slug IS NOT NULL
             AND resource_title IS NOT NULL
+            -- Contract (DATA_CONTRACT.md §8): the server sends only the slug.
+            -- The BEFORE trigger fills subject and message only when they are
+            -- empty, so require exactly the values it derives: a caller cannot
+            -- add its own text to a resource enquiry. If the trigger's defaults
+            -- ever change, these two lines must change with them (the gate and
+            -- RLS suites fail otherwise).
+            AND subject = pg_catalog.left('Resource enquiry: ' || resource_title, 150)
+            AND message = 'Sent with the "Enquire About This Resource" button. No message was added.'
             -- The trigger has replaced resource_slug with the published
             -- resource's own slug; it equals the signed value when it matched.
             AND private.claim_submission_gate('resource_enquiry', id, ARRAY[resource_slug])

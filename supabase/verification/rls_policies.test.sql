@@ -243,9 +243,18 @@ SELECT rls_test.equals($$
     SELECT string_agg(p.proname || ':' || r, ',' ORDER BY p.proname, r)
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN unnest(ARRAY['anon','authenticated']) AS r
-    WHERE n.nspname = 'public' AND has_function_privilege(r, p.oid, 'EXECUTE')
+    WHERE n.nspname = 'public' AND has_function_privilege(r, p.oid, 'EXECUTE') AND p.proname <> 'set_featured_resource'
 $$, 'is_admin:authenticated,submit_consultation_request:anon,submit_consultation_request:authenticated,submit_contact_enquiry:anon,submit_contact_enquiry:authenticated,submit_resource_enquiry:authenticated',
    'anon can execute only the contact and booking submission RPCs; authenticated also is_admin() and the resource enquiry RPC (changed by the gate: was is_admin only)');
+
+-- set_featured_resource comes from a separate migration (catalogue admin).
+-- When present, only authenticated may execute it (it checks is_admin()).
+SELECT rls_test.ok(
+    to_regprocedure('public.set_featured_resource(text)') IS NULL
+    OR (has_function_privilege('authenticated', 'public.set_featured_resource(text)', 'EXECUTE')
+        AND NOT has_function_privilege('anon', 'public.set_featured_resource(text)', 'EXECUTE')
+        AND NOT has_function_privilege('service_role', 'public.set_featured_resource(text)', 'EXECUTE')),
+    'set_featured_resource, if migrated: EXECUTE for authenticated only (not anon, not service_role)');
 
 SELECT rls_test.equals($$
     SELECT count(*) FROM pg_policies
@@ -551,14 +560,24 @@ SELECT rls_test.succeeds($$
     SELECT public.submit_resource_enquiry(rls_test.mint('resource_enquiry', ARRAY['compliance-starter-kits-for-new-rtos']), 'compliance-starter-kits-for-new-rtos')
 $$, 'client can submit a resource enquiry with only the resource slug, through submit_resource_enquiry (current dialog)');
 
--- By id with a message: not expressible through the RPC (slug only); a gate
--- for the resource's slug authorises it, and the trigger still resolves the
--- resource and replaces the client-supplied name and email.
+-- By id: not expressible through the RPC (slug only); a gate for the
+-- resource's slug authorises it, and the trigger still resolves the resource
+-- and replaces the client-supplied name and email. The subject and message are
+-- fixed by the contract (slug only): custom text is refused (changed by the
+-- gate: a custom message used to be stored).
 SELECT rls_test.open_gate('resource_enquiry', ARRAY['llnd-support-resources']);
-SELECT rls_test.succeeds($$
+SELECT rls_test.fails($$
     INSERT INTO public.enquiries (source, resource_id, message, first_name, email)
     VALUES ('resource', '7e000000-0000-0000-0000-000000000002', 'Need LLND help', 'Spoofed', 'spoof@example.com')
-$$, 'client can submit a resource enquiry by id with a message (gate for that resource)');
+$$, 'a resource enquiry with a custom message is refused, even with a gate for that resource', '42501');
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, resource_id, subject, first_name, email)
+    VALUES ('resource', '7e000000-0000-0000-0000-000000000002', 'Custom subject', 'Spoofed', 'spoof@example.com')
+$$, 'a resource enquiry with a custom subject is refused, even with a gate for that resource', '42501');
+SELECT rls_test.succeeds($$
+    INSERT INTO public.enquiries (source, resource_id, first_name, email)
+    VALUES ('resource', '7e000000-0000-0000-0000-000000000002', 'Spoofed', 'spoof@example.com')
+$$, 'client can submit a resource enquiry by id (gate for that resource; spoofed name and email are replaced)');
 SELECT rls_test.reset_gates();
 
 SELECT rls_test.fails($$
@@ -631,7 +650,7 @@ $$, concat_ws('|', '00000000-0000-0000-0000-00000000000a', 'Alicia', 'Anderson',
 
 SELECT rls_test.equals($$
     SELECT first_name || '|' || email || '|' || message FROM public.enquiries WHERE resource_slug = 'llnd-support-resources'
-$$, 'Alicia|a@example.com|Need LLND help', 'client-supplied name and email on a resource enquiry are replaced');
+$$, 'Alicia|a@example.com|Sent with the "Enquire About This Resource" button. No message was added.', 'client-supplied name and email on a resource enquiry are replaced; the message is the database default');
 
 SELECT rls_test.equals($$
     SELECT user_id || '|' || status FROM public.consultation_requests WHERE message = 'a-consult'

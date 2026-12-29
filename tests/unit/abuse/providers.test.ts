@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { clientIp } from '@/features/abuse/clientIp';
 import { rateLimitKey } from '@/features/abuse/keys';
 import { createMemoryRateLimiter } from '@/features/abuse/memoryLimiter';
-import { createTurnstileVerifier, isTurnstileTestSecret } from '@/features/abuse/turnstile';
+import { createTurnstileVerifier, isTurnstileTestSecret, isTurnstileTestSiteKey } from '@/features/abuse/turnstile';
 import { createUpstashRateLimiter } from '@/features/abuse/upstash';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -112,6 +112,8 @@ describe('Turnstile verifier', () => {
   it('accepts the test-key response shape only with a Cloudflare test secret', async () => {
     const testShape = async () => json({ success: true, hostname: 'example.com', 'error-codes': [] });
     expect(isTurnstileTestSecret('1x0000000000000000000000000000000AA')).toBe(true);
+    for (const key of ['1x00000000000000000000AA', '2x00000000000000000000AB', '1x00000000000000000000BB', '3x00000000000000000000FF']) expect(isTurnstileTestSiteKey(key)).toBe(true);
+    expect(isTurnstileTestSiteKey('0x4AAAAAAABkMYinukE8nzY')).toBe(false);
     let v = createTurnstileVerifier({ ...options, secret: '1x0000000000000000000000000000000AA', fetchImpl: testShape });
     expect(await v.verify({ token: 'XXXX.DUMMY.TOKEN.XXXX', action: 'contact', remoteIp: null })).toEqual({ status: 'passed' });
     v = createTurnstileVerifier({ ...options, fetchImpl: testShape });

@@ -3,7 +3,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { readGateKey, type GateKey } from "@/features/submissions/gateToken";
 import { createMemoryRateLimiter } from "./memoryLimiter";
-import { createTurnstileVerifier, isTurnstileTestSecret } from "./turnstile";
+import { createTurnstileVerifier, isTurnstileTestSecret, isTurnstileTestSiteKey } from "./turnstile";
 import type { CaptchaVerifier, RateLimiter } from "./types";
 import { createUpstashRateLimiter } from "./upstash";
 
@@ -68,8 +68,18 @@ export function buildAbuseConfig(env: Record<string, string | undefined>, fetchI
   const keySecret = value("RATE_LIMIT_KEY_SECRET");
   if (keySecret && keySecret.length < 32) problems.push("RATE_LIMIT_KEY_SECRET too short");
   const secret = value("TURNSTILE_SECRET_KEY");
-  if (secret && isTurnstileTestSecret(secret) && env.VERCEL_ENV === "production") {
-    problems.push("TURNSTILE_SECRET_KEY is a test secret in production");
+  // Cloudflare's test keys always pass (or always fail): they are never
+  // protection. Any Vercel deployment (Preview included) can be reached from
+  // the internet and shares the hosted dev Supabase project, whose own CAPTCHA
+  // needs real tokens, so test keys are refused there. They remain usable for
+  // local development and CI against the local stack.
+  const onAnyVercel = onVercel || Boolean(env.VERCEL_ENV);
+  if (secret && isTurnstileTestSecret(secret) && onAnyVercel) {
+    problems.push("TURNSTILE_SECRET_KEY is a Cloudflare test secret on a Vercel deployment");
+  }
+  const siteKey = env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+  if (siteKey && isTurnstileTestSiteKey(siteKey) && onAnyVercel) {
+    problems.push("NEXT_PUBLIC_TURNSTILE_SITE_KEY is a Cloudflare test sitekey on a Vercel deployment");
   }
   const hostnames = (value("TURNSTILE_ALLOWED_HOSTNAMES") ?? "")
     .split(",")

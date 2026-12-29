@@ -130,6 +130,8 @@ Reviewed: the v1 proof of concept (SQL and TypeScript), every path that can inse
 | R9 | Keys provisioned with an `INSERT … VALUES (…secret…)` would put the secret in query text (logs, history) | Low | `private.create_submission_gate_key(id)` generates the key inside the database and returns it once; owner only | gate suite §9 |
 | R10 | Upstash limiter used `PEXPIRE … NX` (Redis 7), not documented by Upstash; if unsupported, the whole transaction is discarded and **every** protected action is refused | Medium (availability) | `SET key 0 PX <window> NX` + `INCR` + `PTTL` (Redis ≥ 2.6.12) | `providers.test.ts` |
 | R11 | Supabase Auth endpoints are callable directly with the publishable key: app-level CAPTCHA/limits on login, registration and recovery are bypassable | High (if Supabase CAPTCHA stays off) | Supabase-native CAPTCHA mandatory before launch (§6); the app passes the token on and **never** verifies it (Turnstile tokens are single use) | `guard.test.ts` "passes the token on… without verifying"; hosted smoke check in §8 |
+| R12 | Resource enquiry subject and message not bound: the trigger fills them only when empty, so a direct insert after consuming a valid resource gate could store custom text (found 29 December 2026, before approval) | Low | The resource branch of the INSERT policy requires exactly the trigger-derived subject and message (`DATA_CONTRACT.md` §8: the server sends only the slug). Custom text is refused (42501), not silently replaced; the dialog behaviour is unchanged | gate suite §6 (custom message, custom subject, default subject + altered message refused; blank text → defaults accepted once); RLS suites (by-id and widened-grant cases) |
+| R13 | Cloudflare test keys (always pass) were accepted on Vercel Preview, a publicly reachable environment that shares the hosted dev Supabase project | Medium (config) | Any Vercel deployment with a test secret or test sitekey is `misconfigured` and fails closed; test keys only for local development and CI | `guard.test.ts`, `providers.test.ts` |
 
 **Verified as correct (no change needed):**
 
@@ -138,12 +140,12 @@ Reviewed: the v1 proof of concept (SQL and TypeScript), every path that can inse
 - **Atomicity.** Consume and insert run in the RPC's single transaction. A failed insert (CHECK, trigger, RLS) rolls back the consumption, so the server may retry with a new permit and no half-state exists.
 - **SECURITY DEFINER hygiene.** Only `consume` and `claim` are DEFINER, both owned by `postgres`, `search_path = ''`, schema-qualified calls, no dynamic SQL, generic errors. The RPCs are INVOKER, so `current_user` is `anon`/`authenticated` and the existing triggers keep deriving owner, status and time.
 - **No client-controlled proof.** Authorisation comes from the server-held key and from `auth.uid()` (set by PostgREST from a verified JWT). No header, session setting, `request.*` value or metadata is trusted.
-- **RLS, identity, triggers, admin.** Unchanged except the INSERT policies of the two tables. 138/138 (`rls_policies`) and 95/93 (`rls_gap`, hosted/legacy) pass, including client isolation, admin access, status restrictions and the widened-grant trigger defence.
+- **RLS, identity, triggers, admin.** Unchanged except the INSERT policies of the two tables. 141/141 (`rls_policies`) and 97/95 (`rls_gap`, hosted/legacy) pass, including client isolation, admin access, status restrictions and the widened-grant trigger defence.
 - **Secrets and logs.** The key exists only in Vercel (server-only variable) and `private.submission_gate_keys` (no API role can read it, not even `service_role`). Logs carry error codes only (`SubmissionWriteError code=42501`); tokens, values, IPs and emails are never logged; the token contains no personal data.
 
 **Residual risks (accepted, documented):**
 
-- A **resource enquiry**'s binding covers the slug and the identity. Name, email, title and subject are derived by the trigger from the profile and the resource; a direct insert after consuming a gate could add a custom `message` to the caller's own enquiry. That needs a server-minted token, which never leaves the server.
+- **Resource enquiries** (R12 fixed): slug, identity, subject and message are all fixed by the database; only the slug comes from the caller.
 - The gate limits **who** can write and **how often per token**, not how many tokens the server mints: volume control remains the rate limiter's job (§5 of the provider guide). If Upstash is down, public forms are refused (fail closed, approved).
 - Key compromise (Vercel environment leak) allows one-row-per-token writes as anon until the key is rotated (§6). It does not allow reads, other tables, other identities or status changes.
 
@@ -161,7 +163,7 @@ See `docs/PROVIDER_CONFIGURATION.md` for every variable, per environment.
 1. **Provision** (dashboard owner, SQL editor as `postgres`): `SELECT private.create_submission_gate_key('dev1');`. Copy the result straight into the Vercel variable `SUBMISSION_GATE_KEY` (sensitive) with `SUBMISSION_GATE_KEY_ID=dev1`. Do not paste it anywhere else.
 2. **Rotate** without downtime: create `dev2` (both keys active) → update Vercel to `dev2` and redeploy → after at least 2 minutes (token lifetime + skew), `UPDATE private.submission_gate_keys SET active = false WHERE key_id = 'dev1';`.
 3. **Compromise:** deactivate the key immediately (public forms then fail closed until the new key is deployed), then rotate.
-4. Each environment (dev, production) has its own key. Preview deployments use the dev key and the dev project only.
+4. Each environment (dev, production) has its own key. Preview deployments use the dev key and the dev project only, with the real dev Turnstile widget (never test keys; see `PROVIDER_CONFIGURATION.md`).
 
 ## 7. Rollback (tested locally)
 
@@ -190,10 +192,10 @@ Public submissions are not live today: on `develop` every store returns `null` a
 
 | Suite | Result |
 |---|---|
-| `submission_gate.test.sql` | 76/76 (hosted and legacy default privileges) |
-| Mutation check (5 deliberate faults: claim ignores payload, claim allows reuse, consume ignores subject, no expiry bound, digest without length prefix) | 5/5 caught |
-| `rls_policies.test.sql` | 138/138 (was 127; 35 former direct-insert checks converted, 11 added) |
-| `rls_gap.test.sql` | 95/95 hosted, 93/93 legacy |
+| `submission_gate.test.sql` | 86/86 (hosted and legacy default privileges) |
+| Mutation check (6 deliberate faults, incl. removing the R12 policy lines: claim ignores payload, claim allows reuse, consume ignores subject, no expiry bound, digest without length prefix) | 6/6 caught |
+| `rls_policies.test.sql` | 141/141 (was 127; 35 former direct-insert checks converted, 14 added) |
+| `rls_gap.test.sql` | 97/97 hosted, 95/95 legacy |
 | Integration: real supabase-js → PostgREST 16.8 → PostgreSQL 17.12, real `gatedWrites.ts` | 8/8, including digest agreement and 20-way concurrent replay (1 stored, 19 refused) |
 | Rollback probe | closes, does not reopen; re-apply restores |
 | Unit (Vitest) | see branch report |

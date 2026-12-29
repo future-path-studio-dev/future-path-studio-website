@@ -20,6 +20,11 @@ export function isTurnstileTestSecret(secret: string): boolean {
   return /^[123]x0{31}AA$/.test(secret);
 }
 
+/** Cloudflare's documented dummy sitekeys (always pass / always fail / interactive). */
+export function isTurnstileTestSiteKey(siteKey: string): boolean {
+  return /^[123]x0{20}[A-F]{2}$/.test(siteKey);
+}
+
 type Options = {
   secret: string;
   /** Hostnames the widget may be served on, e.g. ["futurepathstudio.com"]. */

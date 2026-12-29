@@ -261,9 +261,18 @@ $$, 'consultation_requests:SELECT,enquiries:SELECT,profiles:SELECT,resources:DEL
 SELECT rls_test.equals($$
     SELECT string_agg(p.proname || ':' || r, ',' ORDER BY p.proname, r)
     FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated']) AS r
-    WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege(r, p.oid, 'EXECUTE')
+    WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege(r, p.oid, 'EXECUTE') AND p.proname <> 'set_featured_resource'
 $$, 'is_admin:authenticated,submit_consultation_request:anon,submit_consultation_request:authenticated,submit_contact_enquiry:anon,submit_contact_enquiry:authenticated,submit_resource_enquiry:authenticated',
    'function EXECUTE for client roles: is_admin plus the three submission RPCs (hosted dev today: is_admin only; changes when the gate migration is applied)');
+
+-- set_featured_resource comes from a separate migration (catalogue admin).
+-- When present, only authenticated may execute it (it checks is_admin()).
+SELECT rls_test.ok(
+    to_regprocedure('public.set_featured_resource(text)') IS NULL
+    OR (has_function_privilege('authenticated', 'public.set_featured_resource(text)', 'EXECUTE')
+        AND NOT has_function_privilege('anon', 'public.set_featured_resource(text)', 'EXECUTE')
+        AND NOT has_function_privilege('service_role', 'public.set_featured_resource(text)', 'EXECUTE')),
+    'set_featured_resource, if migrated: EXECUTE for authenticated only (not anon, not service_role)');
 
 -- ---------------------------------------------------------------------------
 -- 2. service_role
@@ -331,8 +340,8 @@ SELECT rls_test.succeeds($$SELECT public.submit_contact_enquiry(rls_test.mint('c
     'client B can submit a contact enquiry through submit_contact_enquiry');
 SELECT rls_test.open_gate('resource_enquiry', ARRAY['gap-resource-two']);
 SELECT rls_test.succeeds($$
-    INSERT INTO public.enquiries (source, resource_id, message, first_name, email)
-    VALUES ('resource', '7f000000-0000-0000-0000-000000000002', 'B needs help', 'Spoofed', 'spoof@example.com')
+    INSERT INTO public.enquiries (source, resource_id, first_name, email)
+    VALUES ('resource', '7f000000-0000-0000-0000-000000000002', 'Spoofed', 'spoof@example.com')
 $$, 'client B can submit a resource enquiry by id (gate for that resource)');
 SELECT rls_test.reset_gates();
 SELECT rls_test.fails($$
@@ -516,9 +525,13 @@ SELECT rls_test.succeeds($$
     VALUES ('contact-page', 'W', 'W', 'w@example.com', 'gap-widened-enq', 'x', 'resolved', '2000-01-01',
             '10000000-0000-0000-0000-00000000000b')
 $$, 'widened grant: client enquiry naming client B, resolved and back-dated is accepted...');
+SELECT rls_test.fails($$
+    INSERT INTO public.enquiries (source, resource_slug, resource_title, subject, message)
+    VALUES ('resource', 'gap-resource-one', 'Forged title', 'gap-widened-res', 'Forged message')
+$$, 'widened grant: a resource enquiry with its own subject and message is still refused', '42501');
 SELECT rls_test.succeeds($$
-    INSERT INTO public.enquiries (source, resource_slug, resource_title, subject)
-    VALUES ('resource', 'gap-resource-one', 'Forged title', 'gap-widened-res')
+    INSERT INTO public.enquiries (source, resource_slug, resource_title)
+    VALUES ('resource', 'gap-resource-one', 'Forged title')
 $$, 'widened grant: client resource enquiry with a forged title is accepted...');
 SELECT rls_test.succeeds($$
     INSERT INTO public.consultation_requests (first_name, last_name, email, message, status, created_at, user_id)
@@ -534,8 +547,8 @@ SELECT rls_test.act_as('superuser');
 SELECT rls_test.equals($$
     SELECT user_id || '|' || status || '|' || (created_at > '2020-01-01') FROM public.enquiries WHERE subject = 'gap-widened-enq'
 $$, '10000000-0000-0000-0000-00000000000a|new|true', '...but stored as client A''s, status new, real time');
-SELECT rls_test.equals($$SELECT resource_title FROM public.enquiries WHERE subject = 'gap-widened-res'$$, 'Gap Resource One',
-    '...but the real resource title is stored');
+SELECT rls_test.equals($$SELECT string_agg(DISTINCT resource_title, ',') || '|' || count(*) FILTER (WHERE subject = 'gap-widened-res' OR message = 'Forged message') FROM public.enquiries WHERE resource_slug = 'gap-resource-one'$$, 'Gap Resource One|0',
+    '...but the real resource title is stored, and no forged subject or message');
 SELECT rls_test.equals($$
     SELECT user_id || '|' || status || '|' || (created_at > '2020-01-01') FROM public.consultation_requests WHERE message = 'gap-widened-con'
 $$, '10000000-0000-0000-0000-00000000000a|pending|true', '...but stored as client A''s, pending, real time');
