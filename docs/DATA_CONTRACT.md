@@ -155,6 +155,7 @@ q postgres       -d fa -f supabase/migrations/20261127000000_initial_schema.sql
 q postgres       -d fa -f supabase/migrations/20261221000000_reconcile_resource_content_fields.sql   # NOTICE: 4 "Added column", 2 "Created index"
 q supabase_admin -d fa -f supabase/verification/reconcile_resources.test.sql                         # "Reconciliation tests: all 34 passed"
 q supabase_admin -d fa -f supabase/verification/rls_policies.test.sql                                # "RLS tests: all 127 passed"
+q postgres       -d fa -f supabase/verification/featured_update_order.test.sql                        # four "PASS" notices (temporary table only)
 q postgres       -d fa -f supabase/migrations/20261221000000_reconcile_resource_content_fields.sql   # second run: 6 "already matches"
 ```
 
@@ -505,7 +506,7 @@ export function setConsultationStatus(id: string, status: ConsultationStatus): P
 - **Results, not exceptions.** Admin functions return `PortalResult` or the status-update union; they do not throw to the page. `requireAdmin()` still redirects non-admins before any query.
 - **Status updates:** validate `id` as a UUID and `status` against the enum before calling; update the `status` column only (grant M:531). Use `.select("id")` on the update so that "0 rows" maps to `not_found` (admins can SELECT). Any status-to-status transition is allowed (no workflow rules approved).
 - **Catalogue management (Binaya, W6-B1, design only — not part of W5-B2):** bounded fields only — services: `title`, `slug`, `description`, `category`, `is_published`; resources: those plus `resource_type`, `meta`, `featured`, `sections`, `preview_slot`. No `select("*")`. Slugs match `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
-- **Featured changes must be atomic.** Two separate client calls (clear the old row, then set the new one) can leave no featured resource, or fail on the unique index. W6-B1 MUST use a single database function call. **Correction (29 December 2026):** the single statement proposed here earlier, `UPDATE public.resources SET featured = (slug = p_slug) WHERE featured OR slug = p_slug`, is **not safe**: PostgreSQL checks the non-deferrable `resources_one_featured_idx` row by row, so it fails with `unique_violation` whenever the new row is stored before the old one (reproduced on PostgreSQL 17.12). The W6-B1 proposal is `public.set_featured_resource(p_slug text)`: SECURITY INVOKER, executable by `authenticated`, requires `is_admin()`, takes a transaction-scoped advisory lock, then clears the old row and sets the new one in the same transaction (branch `feature/w6-binaya-catalogue-admin`, `docs/CATALOGUE_ADMIN.md`). It adds an EXECUTE grant and needs its own review. Until then no application code changes `featured`.
+- **Featured changes must be atomic.** Two separate client calls (clear the old row, then set the new one) can leave no featured resource, or fail on the unique index. W6-B1 MUST use a single database function call. **Correction (29 December 2026):** the single statement proposed here earlier, `UPDATE public.resources SET featured = (slug = p_slug) WHERE featured OR slug = p_slug`, is **not safe**: PostgreSQL checks the non-deferrable `resources_one_featured_idx` row by row, so it fails with `unique_violation` whenever the new row is stored before the old one (reproduced on PostgreSQL 17.12). Every UPDATE writes a new row version, so the most recently featured resource is usually stored last and switching to an older resource usually fails; editing the target first can make the same statement succeed. `supabase/verification/featured_update_order.test.sql` reproduces this on a temporary table (no real table is touched). The W6-B1 proposal is `public.set_featured_resource(p_slug text)`: SECURITY INVOKER, executable by `authenticated`, requires `is_admin()`, takes a transaction-scoped advisory lock, then clears the old row and sets the new one in the same transaction (branch `feature/w6-binaya-catalogue-admin`, `docs/CATALOGUE_ADMIN.md`). It adds an EXECUTE grant and needs its own review. Until then no application code changes `featured`.
 - **Unpublishing a featured resource (W6-B1 recommendation):** clear `featured` in the same UPDATE. The database still allows an unpublished featured row (§3); it is simply never shown.
 
 ## 11. Ownership
@@ -624,6 +625,7 @@ Production seeding is out of scope until the client approves the copy (*Decision
 
 - `supabase/migrations/20261221000000_reconcile_resource_content_fields.sql`
 - `supabase/verification/reconcile_resources.test.sql`
+- `supabase/verification/featured_update_order.test.sql` (why featured changes need clear-then-set; §10)
 
 ## Appendix B — Development seed
 
