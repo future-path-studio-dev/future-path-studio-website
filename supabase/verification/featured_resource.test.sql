@@ -1,5 +1,5 @@
 -- Tests for the PROPOSED public.set_featured_resource()
--- (supabase/proposals/20261230000000_set_featured_resource.sql).
+-- (supabase/migrations/20261230000000_set_featured_resource.sql).
 -- Run as a SUPERUSER on a DISPOSABLE database with the initial schema, PR #37's
 -- reconciliation migration and the proposal applied. One transaction, rolled
 -- back. Never run against a shared or hosted project.

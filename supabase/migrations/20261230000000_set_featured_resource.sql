@@ -1,6 +1,8 @@
 -- ===========================================================================
--- PROPOSED MIGRATION — NOT APPLIED TO ANY HOSTED DATABASE. Needs approval.
--- Depends on PR #37 (resources.featured, resources_one_featured_idx).
+-- MIGRATION, NOT APPLIED TO ANY HOSTED DATABASE. Applying it to hosted dev
+-- needs separate approval. Depends on PR #37's migration
+-- 20261221000000_reconcile_resource_content_fields.sql (resources.featured,
+-- resources_one_featured_idx); the precondition below stops it otherwise.
 --
 -- Atomic featured-resource change for administrators (W6-B1).
 --
@@ -26,6 +28,14 @@
 -- SECURITY INVOKER: runs as the calling administrator, so RLS on
 -- public.resources still applies. No elevated privileges.
 -- ===========================================================================
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.resources'::regclass AND attname = 'featured' AND NOT attisdropped)
+       OR to_regclass('public.resources_one_featured_idx') IS NULL THEN
+        RAISE EXCEPTION 'Apply 20261221000000_reconcile_resource_content_fields.sql (PR #37) before this migration';
+    END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.set_featured_resource(p_slug TEXT)
 RETURNS TEXT

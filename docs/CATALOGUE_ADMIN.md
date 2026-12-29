@@ -2,7 +2,7 @@
 
 **Status: LOCAL branch `feature/w6-binaya-catalogue-admin`, awaiting review.**
 - Stacked on `feature/w5-binaya-catalogue-read`. It depends on PR #37's resource columns.
-- Nothing has been applied to any hosted database. The featured-resource function is a proposal (`supabase/proposals/`).
+- Nothing has been applied to any hosted database. The featured-resource function is a migration (`supabase/migrations/20261230000000_set_featured_resource.sql`) that depends on PR #37's resource migration; it stops with a clear error if that is missing.
 
 Prepared 29 December 2026 by Binaya.
 
@@ -12,7 +12,7 @@ Prepared 29 December 2026 by Binaya.
 |---|---|
 | `features/catalogue/adminValidation.ts` | Validation of admin input for services and resources. The rules **match the public read layer exactly**: an admin can never save a row that would make the public list "unavailable". |
 | `features/catalogue/admin.ts` | `getCatalogueAdmin()` (calls `requireAdmin()`, then the admin's cookie client) and `createCatalogueAdmin(client)`. Provides: bounded lists that include drafts, create, update, publish/unpublish, delete, and the atomic featured change. Returns typed results and never throws |
-| `supabase/proposals/20261230000000_set_featured_resource.sql` | **Proposed** `public.set_featured_resource(p_slug)`: SECURITY INVOKER, admin-only, uses an advisory lock, clears then sets in one transaction |
+| `supabase/migrations/20261230000000_set_featured_resource.sql` | `public.set_featured_resource(p_slug)`: SECURITY INVOKER, admin-only, uses an advisory lock, clears then sets in one transaction |
 | `supabase/verification/featured_resource.test.sql` | 18 SQL checks |
 | `tests/unit/catalogue/adminValidation.test.ts` | 9 tests, including "every accepted input passes the public mapper" |
 
