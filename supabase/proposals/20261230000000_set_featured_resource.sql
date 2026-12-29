@@ -56,5 +56,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.set_featured_resource(TEXT) FROM PUBLIC;
+-- Supabase's default privileges grant EXECUTE on new public functions
+-- directly to anon, authenticated and service_role, so revoking from PUBLIC
+-- alone would leave anon able to call this function. Revoke explicitly.
+REVOKE ALL ON FUNCTION public.set_featured_resource(TEXT) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.set_featured_resource(TEXT) TO authenticated;

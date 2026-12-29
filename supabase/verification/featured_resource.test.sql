@@ -100,8 +100,9 @@ RESET ROLE;
 SELECT featured_test.record(featured_test.featured() = 'ft-first', 'refused callers changed nothing', featured_test.featured());
 SELECT featured_test.record(
     NOT has_function_privilege('anon', 'public.set_featured_resource(text)', 'EXECUTE')
+    AND NOT has_function_privilege('service_role', 'public.set_featured_resource(text)', 'EXECUTE')
     AND has_function_privilege('authenticated', 'public.set_featured_resource(text)', 'EXECUTE'),
-    'EXECUTE granted to authenticated only');
+    'EXECUTE granted to authenticated only (anon and service_role revoked explicitly, also under Supabase default privileges)');
 
 DO $$
 DECLARE v_passed INT := current_setting('featured_test.passed')::int; v_failed INT := current_setting('featured_test.failed')::int;
