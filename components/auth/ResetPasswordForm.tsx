@@ -9,6 +9,7 @@ import { resetFields, validateReset, validateResetField, type ResetField, type R
 import AuthField from "./AuthField";
 import AuthLinkProblem from "./AuthLinkProblem";
 import AuthNotice from "./AuthNotice";
+import ProtectionNotice, { protectionStatusText } from "./ProtectionNotice";
 import AuthSuccess from "./AuthSuccess";
 import { primaryButtonClass } from "./styles";
 import { useAuthForm } from "./useAuthForm";
@@ -55,6 +56,8 @@ export default function ResetPasswordForm({ tokenHash }: { tokenHash: string }) 
     ? "Updating password…"
     : form.errorCount > 0
       ? `Please correct ${form.errorCount === 1 ? "1 error" : `${form.errorCount} errors`} in the form.`
+      : protectionStatusText(result.status) !== null
+        ? protectionStatusText(result.status)
       : result.status === "unavailable"
         ? `${unavailableMessage.title} ${unavailableMessage.body}`
         : result.status === "error"
@@ -82,6 +85,8 @@ export default function ResetPasswordForm({ tokenHash }: { tokenHash: string }) 
           {unavailableMessage.body}
         </AuthNotice>
       ) : null}
+
+      <ProtectionNotice status={result.status} pending={pending} />
 
       <form action={formAction} onSubmit={form.onSubmit} noValidate className="contents">
         <input type="hidden" name="token_hash" value={tokenHash} />

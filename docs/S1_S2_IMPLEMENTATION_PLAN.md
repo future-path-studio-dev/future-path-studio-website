@@ -1,9 +1,16 @@
 # S1 CAPTCHA and S2 distributed rate limiting — implementation plan
 
-**Status: PLAN ONLY, awaiting approval.** Nothing here is implemented or active.
+**Status: implemented LOCALLY on branch `feature/w6-binaya-abuse-protection` (29 December 2026), awaiting approval.** Not merged, not deployed, and no provider account exists.
+- The code fails closed in production builds until the providers are configured (§4.5), so it must not be merged before step 2 of §7.
+- **Important addition:** application-level protection alone can be bypassed through the Supabase REST API. See [PUBLIC_SUBMISSION_SECURITY.md](PUBLIC_SUBMISSION_SECURITY.md) for the reproduction and the database submission gate.
 
 - No provider account exists, no credential has been created, and no Supabase setting has been changed.
-- The code base contains no CAPTCHA widget and no rate limiter, inactive or otherwise. Both arrive together with their accounts, so no control ever ships switched off.
+- Implementation map:
+  - `features/abuse/` (guard, Turnstile verifier, Upstash REST limiter, trusted IP, HMAC keys, config);
+  - `components/security/TurnstileField.tsx`;
+  - `components/auth/ProtectionNotice.tsx`;
+  - `tests/unit/abuse/` (83 tests).
+- **Deviation from this plan:** the limiter uses the Upstash REST API directly (fixed window, atomic `/multi-exec`), not the `@upstash/ratelimit` SDK. That avoids a new dependency and the SDK's allow-on-timeout default.
 
 Prepared 28 December 2026 by Binaya. Provider facts were checked against the official documentation on that date; links are in §9. Re-check prices and limits before approval.
 
@@ -21,7 +28,7 @@ Neither choice needs a service-role or secret Supabase key.
   - Supabase's per-IP auth limits therefore count the server's IP addresses (Vercel's), not the visitor's.
   - One abuser can exhaust the shared bucket for everyone, or spread attempts so they never hit it.
 - Supabase can rate-limit by the real visitor IP through `Sb-Forwarded-For`, but only for requests made with a **secret** API key. This app deliberately uses no secret key on the server.
-- So the app enforces its own per-visitor and per-email limits (S2), and CAPTCHA (S1) raises the cost of automation.
+- So the app enforces its own per-visitor limits, and a per-email limit on password resets (S2), and CAPTCHA (S1) raises the cost of automation.
 - **Public submissions** go straight into the database (PR #40): contact enquiries, bookings and resource enquiries. Without S1 and S2, a script can fill the admin inbox and the database. This becomes a **launch blocker** the moment PR #40 merges.
 
 ## 2. Accounts and costs
@@ -39,7 +46,7 @@ Neither choice needs a service-role or secret Supabase key.
 
 **Preview hostnames (to confirm before approval).**
 - The free plan allows 10 hostnames per widget, and Vercel preview URLs change per deployment.
-- Use the Turnstile **test keys** for Preview (§6), and a real widget only for the dev domain and production.
+- Use the real dev Turnstile widget on Preview (hosted dev shares one Supabase CAPTCHA secret); test keys only locally and in CI. Superseded by `PROVIDER_CONFIGURATION.md` §0.
 
 ## 3. Environment variables
 
@@ -103,10 +110,11 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 ### 4.3 Distributed rate-limit keys
 
-- **Client IP.** On Vercel, use `x-vercel-forwarded-for`. Vercel overwrites client-supplied forwarding headers, and this one stays reliable even if another proxy is later put in front. Fall back to `x-forwarded-for` (first value), then the literal `unknown`, which is one shared, stricter bucket.
-  - Outside Vercel, these headers are spoofable, so local development uses the development mode in §4.5.
+- **Client IP.** On Vercel, use `x-vercel-forwarded-for`. Vercel overwrites client-supplied forwarding headers, and this one stays reliable even if another proxy is later put in front. Fall back to `x-forwarded-for` (first value) only when it is absent. A request on Vercel without a valid address is refused, and so is a real-key configuration without `VERCEL=1`: a shared `unknown` bucket is used only on a local machine (`PROVIDER_CONFIGURATION.md` §5.1).
+  - Outside Vercel, these headers are spoofable, so they are ignored.
+  - IPv6 addresses are counted by /64.
 - **Key format.** `fps:rl:v1:<action>:<scope>:<HMAC-SHA-256(RATE_LIMIT_KEY_SECRET, value)>`.
-  - The scope is `ip`, `email` or `user`.
+  - The scope is `ip`, `email`, `ip_email` or `user`. For `ip_email` the value is the JSON array `[ip, email]`, so the two parts cannot be confused.
   - Emails are trimmed and lower-cased first.
   - No raw IP, email or user id is stored in Redis or in analytics. `analytics: false` (the default), and no `denyList` with raw values.
 - **Algorithm.** `Ratelimit.slidingWindow`, regional (not multi-region), with `ephemeralCache` created at module scope and a short `timeout` (1 s).
@@ -115,9 +123,9 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 | Action | Per IP | Per email / user | Notes |
 | --- | --- | --- | --- |
-| Sign-in | 10 / 15 min | 5 / 15 min | Failed and successful attempts both count |
+| Sign-in | 10 / 15 min | 5 / 15 min per IP and email together | Failed and successful attempts both count. Not per email alone: a stranger could then block the account (`PROVIDER_CONFIGURATION.md` §5.2) |
 | Register | 5 / hour | — | |
-| Forgot password | 5 / hour | 3 / hour | Neutral confirmation stays identical when limited (no enumeration); the email is simply not requested |
+| Forgot password | 5 / hour | 3 / hour | When limited, "Too many attempts" is shown. That reveals nothing about which accounts exist, because attempts are counted for every address |
 | Confirm email / reset password submit | 10 / 15 min | — | |
 | Contact enquiry | 5 / hour | — | |
 | Booking | 5 / hour | — | |
@@ -130,7 +138,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 ### 4.5 Provider outage behaviour (no silent fail-open)
 
-- **Upstash.** `@upstash/ratelimit` **allows** the request when its timeout expires (`success: true`, `reason: "timeout"`). The wrapper must treat `reason === "timeout"`, a thrown error and a missing result as **unavailable**, never as allowed.
+- **Upstash.** Implemented on the REST API directly (no SDK: `@upstash/ratelimit` **allows** the request when its timeout expires). A timeout, error, quota error or odd response is **unavailable**, never allowed. Full table: `PROVIDER_CONFIGURATION.md` §6.
 - **When the limiter is unavailable, every protected action fails closed:**
   - **Auth actions** show the existing "Something went wrong. Please try again."
   - **Public submissions** show "We can't accept the form right now. Please try again shortly, or contact us directly using the details on this page." The visitor's input is kept in the form. The visitor is told; nothing is silently dropped or silently accepted.
@@ -182,7 +190,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
   - `2x0000000000000000000000000000000AA`: always fails;
   - `3x0000000000000000000000000000000AA`: always reports "token already spent".
 - Dummy token: `XXXX.DUMMY.TOKEN.XXXX`.
-- With a test secret, `hostname` is always `example.com`, and there is no `action`. The allow-list check must accept that **only** when the test secret is configured.
+- With a test secret, `hostname` is always `example.com`, and there is no `action`. The allow-list check accepts that **only** when the test-key rules are met (`PROVIDER_CONFIGURATION.md` §0.1).
 
 **Local integration:**
 - A local Redis behind an Upstash-compatible REST proxy (for example `serverless-redis-http`) in the disposable stack.
@@ -195,27 +203,19 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 - `turnstile.reset()` after a submit.
 
 **Hosted dev (after approval):**
-- Turnstile **test secret** in the dev Supabase project first, then the real secret.
+- The real dev widget's secret only; never a test secret in a hosted project (`PROVIDER_CONFIGURATION.md` §0.1 and §4.1).
 - Check the full auth smoke test (hosted checklist) with CAPTCHA on.
 
 ## 7. Deployment order
 
-1. Approval of providers, accounts, budget cap and limits.
-2. Create the Turnstile widgets (dev domain, production) and the Upstash database (region close to the Vercel functions). Set a budget cap.
-3. Add the Vercel environment variables per environment. Preview uses the Turnstile test keys.
-4. Merge and deploy the code (widgets, token forwarding, siteverify, limiter). Supabase CAPTCHA is still **off**; the auth forms send tokens that Supabase ignores.
-5. Smoke-test on Preview and dev.
-6. Turn on Supabase CAPTCHA for dev. Run the smoke test again.
-7. Production: deploy, then turn on Supabase CAPTCHA, then run the smoke test.
+Superseded by `PUBLIC_SUBMISSION_SECURITY.md` §8 (database gate first, then keys and providers, then the app, then Supabase CAPTCHA) and `PROVIDER_CONFIGURATION.md` §3–4.
 
 ## 8. Rollback
 
-- **CAPTCHA breaks auth.** Turn **off** Supabase CAPTCHA in the dashboard first (immediate). Then roll back the deployment if the widget itself is at fault.
-- **Limiter blocks real users.** Raise the limits by redeploying with new numbers, or roll back to the previous deployment in Vercel.
-  - There is no runtime "off" switch by default, so protection cannot be disabled silently.
-  - An explicit emergency switch is a separate client decision. If chosen, it must log loudly on every request while it is on.
-- **Upstash outage.** Actions fail closed (§4.5). Recovery is automatic when Upstash returns. If the outage lasts, the options are a Vercel rollback to a build before S2, which is a deliberate operator action and must be recorded, or switching to a new Upstash database.
-- **Removing the providers entirely.** Turn off Supabase CAPTCHA, deploy without the widgets and limiter, delete the environment variables, then delete the Turnstile widgets and the Upstash database.
+- **CAPTCHA breaks auth.** Turn **off** Supabase CAPTCHA in the dashboard first (immediate), then roll back the deployment if the widget itself is at fault.
+- **Limiter blocks real users.** Redeploy with corrected limits, or roll back the deployment. There is no runtime "off" switch.
+- **Upstash outage.** Actions fail closed; recovery is automatic. A rollback to a build without S1/S2 is a recorded operator decision; it does not reopen public submissions (the database gate stays enforced).
+- **Database gate.** See `PUBLIC_SUBMISSION_SECURITY.md` §7: the emergency rollback closes public inserts and never reopens them.
 
 ## 9. Sources (checked 28 December 2026)
 

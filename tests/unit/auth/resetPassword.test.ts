@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, RedirectSignal, type FakeSupabase } from '../support/fakeSupabase';
 
+// Abuse protection is tested in tests/unit/abuse; here it always allows.
+vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', permit: null }) }));
+
+
 // Password reset from an emailed recovery link. The recovery token is verified
 // in the same Server Action that sets the password, using a cookie-less client.
 const cookieClient: { current: FakeSupabase | null } = { current: null };

@@ -6,6 +6,7 @@ import { unavailableMessage } from "@/features/auth/content";
 import { idleResult, type ConfirmResult } from "@/features/auth/types";
 import AuthLinkProblem from "./AuthLinkProblem";
 import AuthNotice from "./AuthNotice";
+import ProtectionNotice, { protectionStatusText } from "./ProtectionNotice";
 import { primaryButtonClass } from "./styles";
 
 // Not in Figma. Opening the emailed link only shows this button; the one-time
@@ -18,6 +19,8 @@ export default function ConfirmEmailForm({ tokenHash }: { tokenHash: string }) {
 
   const status = pending
     ? "Confirming your email…"
+    : protectionStatusText(result.status) !== null
+      ? protectionStatusText(result.status)
     : result.status === "unavailable"
       ? `${unavailableMessage.title} ${unavailableMessage.body}`
       : result.status === "error"
@@ -40,6 +43,8 @@ export default function ConfirmEmailForm({ tokenHash }: { tokenHash: string }) {
           {unavailableMessage.body}
         </AuthNotice>
       ) : null}
+
+      <ProtectionNotice status={result.status} pending={pending} />
 
       <form action={formAction} className="contents">
         <input type="hidden" name="token_hash" value={tokenHash} />

@@ -1,5 +1,7 @@
 "use server";
 
+import { guardAction } from "@/features/abuse/guard";
+import { CAPTCHA_FIELD } from "@/features/abuse/types";
 import { errorSummary } from "@/lib/errorSummary";
 import { getEnquiryStore } from "./store";
 import type { EnquiryResult } from "./types";
@@ -23,8 +25,18 @@ export async function submitEnquiry(
     return { status: "unavailable", values };
   }
 
+  // S1/S2: rate limit and CAPTCHA before anything is written. The visitor's
+  // input is kept on every refusal so nothing has to be typed again.
+  const guard = await guardAction("contact", { captchaToken: formData.get(CAPTCHA_FIELD) });
+  if (guard.status === "rate_limited" || guard.status === "captcha_failed") {
+    return { status: guard.status, values };
+  }
+  if (guard.status !== "allowed" || !guard.permit) {
+    return { status: "protection_unavailable", values };
+  }
+
   try {
-    await store.save({ ...trimEnquiry(values), source: "contact-page" });
+    await store.save({ ...trimEnquiry(values), source: "contact-page" }, guard.permit);
   } catch (error) {
     console.error("Failed to save contact enquiry", errorSummary(error));
     return { status: "error", values };

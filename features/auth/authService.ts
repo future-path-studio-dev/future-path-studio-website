@@ -1,6 +1,8 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { guardAction } from "@/features/abuse/guard";
+import { CAPTCHA_FIELD, type GuardResult } from "@/features/abuse/types";
 import { errorSummary } from "@/lib/errorSummary";
 import { getAuthProvider } from "./provider";
 import { readTokenHash } from "./emailLinks";
@@ -22,6 +24,20 @@ import {
 // authentication provider confirms it. Errors are logged on the server and
 // shown to the user as a generic message. Logs carry the error name, code and
 // status only (lib/errorSummary.ts), never messages, emails or tokens.
+//
+// Abuse protection (S1/S2, features/abuse): after validation and before any
+// Supabase call, guardAction() applies the per-IP / per-email rate limits and
+// takes the CAPTCHA token, which Supabase Auth verifies. If the guard does not
+// allow the attempt, Supabase is never called.
+
+type Refused = { status: "rate_limited" } | { status: "captcha_failed" } | { status: "error" };
+
+/** What the visitor sees when the guard refuses. A protection outage looks like any other failure. */
+function refused(guard: Exclude<GuardResult, { status: "allowed" }>): Refused {
+  if (guard.status === "rate_limited") return { status: "rate_limited" };
+  if (guard.status === "captcha_failed") return { status: "captcha_failed" };
+  return { status: "error" };
+}
 
 export async function signIn(_previous: LoginResult, formData: FormData): Promise<LoginResult> {
   const values = readLogin(formData);
@@ -31,10 +47,15 @@ export async function signIn(_previous: LoginResult, formData: FormData): Promis
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
 
+  const email = values.email.trim();
+  const guard = await guardAction("sign_in", { email, captchaToken: formData.get(CAPTCHA_FIELD) });
+  if (guard.status !== "allowed") return refused(guard);
+
   try {
-    const outcome = await provider.signIn({ email: values.email.trim(), password: values.password });
+    const outcome = await provider.signIn({ email, password: values.password, captchaToken: guard.captchaToken });
     if (outcome === "success") return { status: "success" };
     if (outcome === "email_not_confirmed") return { status: "unconfirmed" };
+    if (outcome === "captcha_failed" || outcome === "rate_limited") return { status: outcome };
     return { status: "rejected" };
   } catch (error) {
     console.error("Sign-in failed", errorSummary(error));
@@ -50,14 +71,21 @@ export async function register(_previous: RegisterResult, formData: FormData): P
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
 
+  const guard = await guardAction("register", { captchaToken: formData.get(CAPTCHA_FIELD) });
+  if (guard.status !== "allowed") return refused(guard);
+
   try {
     const outcome = await provider.register({
       firstName: values.firstName.trim(),
       lastName: values.lastName.trim(),
       email: values.email.trim(),
       password: values.password,
+      captchaToken: guard.captchaToken,
     });
     switch (outcome) {
+      case "captcha_failed":
+      case "rate_limited":
+        return { status: outcome };
       case "confirmation_required":
         return { status: "confirmation_required" };
       case "account_created":
@@ -81,8 +109,15 @@ export async function requestPasswordReset(_previous: ForgotResult, formData: Fo
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
 
+  // The limits count attempts whether or not the address has an account, so
+  // "too many attempts" reveals nothing about which accounts exist.
+  const email = values.email.trim();
+  const guard = await guardAction("password_reset_request", { email, captchaToken: formData.get(CAPTCHA_FIELD) });
+  if (guard.status !== "allowed") return refused(guard);
+
   try {
-    await provider.requestPasswordReset({ email: values.email.trim() });
+    const outcome = await provider.requestPasswordReset({ email, captchaToken: guard.captchaToken });
+    if (outcome !== "sent") return { status: outcome };
     return { status: "success" };
   } catch (error) {
     console.error("Password reset request failed", errorSummary(error));
@@ -99,6 +134,10 @@ export async function confirmEmail(_previous: ConfirmResult, formData: FormData)
 
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
+
+  const guard = await guardAction("email_confirm", {});
+  if (guard.status === "rate_limited") return { status: "rate_limited" };
+  if (guard.status !== "allowed") return { status: "error" };
 
   let outcome;
   try {
@@ -125,6 +164,9 @@ export async function resetPassword(_previous: ResetResult, formData: FormData):
 
   const provider = await getAuthProvider();
   if (!provider) return { status: "unavailable" };
+
+  const guard = await guardAction("password_reset", {});
+  if (guard.status !== "allowed") return refused(guard);
 
   try {
     const outcome = await provider.resetPassword({ tokenHash, password: values.password });

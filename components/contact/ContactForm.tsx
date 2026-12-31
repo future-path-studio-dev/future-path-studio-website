@@ -1,6 +1,8 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import TurnstileField from "@/components/security/TurnstileField";
+import { protectionMessage } from "@/features/abuse/messages";
 import { submitEnquiry } from "@/features/enquiries/submitEnquiry";
 import { initialEnquiryResult, type EnquiryResult } from "@/features/enquiries/types";
 import {
@@ -98,6 +100,8 @@ export default function ContactForm({ onSuccess }: { onSuccess: () => void }) {
   const errorCount = enquiryFields.filter((field) => errors[field]).length;
   const showUnavailable = !pending && result.status === "unavailable";
   const showFailure = !pending && result.status === "error";
+  // S1/S2 refusals (too many attempts, verification failed, protection unavailable). Input is kept.
+  const protection = pending ? null : protectionMessage(result.status);
 
   function renderField(field: EnquiryField) {
     const config = fieldConfig[field];
@@ -175,6 +179,8 @@ export default function ContactForm({ onSuccess }: { onSuccess: () => void }) {
         {renderField("subject")}
         {renderField("message")}
 
+        <TurnstileField action="contact" resetSignal={result} />
+
         <button
           type="submit"
           disabled={pending}
@@ -201,6 +207,11 @@ export default function ContactForm({ onSuccess }: { onSuccess: () => void }) {
                 hello@futurepathstudio.com
               </a>
               .
+            </p>
+          ) : null}
+          {protection ? (
+            <p className="rounded-fps-medium border border-[#c0392b] bg-[#fdf3f2] px-4 py-3 text-sm/[22px] text-foreground">
+              <strong className="font-semibold">Your message has not been sent.</strong> {protection.title} {protection.body}
             </p>
           ) : null}
           {showFailure ? (

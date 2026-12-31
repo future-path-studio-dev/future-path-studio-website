@@ -11,14 +11,21 @@ import { createSupabaseAuthProvider } from "./supabaseProvider";
 // submission then reports "unavailable". There are no fake users, sessions or
 // cookies.
 
-export type SignInOutcome = "success" | "invalid_credentials" | "email_not_confirmed";
+/**
+ * "captcha_failed": Supabase Auth rejected the CAPTCHA token (CAPTCHA enabled
+ * in the dashboard). "rate_limited": Supabase's own rate limit was reached.
+ */
+export type ProtectionOutcome = "captcha_failed" | "rate_limited";
+export type SignInOutcome = "success" | "invalid_credentials" | "email_not_confirmed" | ProtectionOutcome;
 /**
  * "confirmation_required": a confirmation email was sent (or the address is
  * already registered: Supabase hides that, so the UI cannot reveal it either).
  * "account_created": email confirmation is disabled in the dashboard; the
  * account exists but no session is kept, so the user still has to sign in.
  */
-export type RegisterOutcome = "confirmation_required" | "account_created" | "email_in_use" | "weak_password";
+export type RegisterOutcome = "confirmation_required" | "account_created" | "email_in_use" | "weak_password" | ProtectionOutcome;
+/** "sent" is also returned for unknown addresses: Supabase does not reveal which accounts exist. */
+export type PasswordResetRequestOutcome = "sent" | ProtectionOutcome;
 export type ConfirmEmailOutcome = "confirmed" | "invalid_link";
 /**
  * "invalid_link": the recovery token is invalid, expired or already used.
@@ -38,11 +45,11 @@ export type ResetPasswordOutcome =
 
 export interface AuthProvider {
   /** Verify credentials and start a session (sets the session cookies). Unconfirmed accounts never get a session. */
-  signIn(input: { email: string; password: string }): Promise<SignInOutcome>;
+  signIn(input: { email: string; password: string; captchaToken?: string }): Promise<SignInOutcome>;
   /** Create the client account. Email confirmation is required before sign-in. */
-  register(input: { firstName: string; lastName: string; email: string; password: string }): Promise<RegisterOutcome>;
+  register(input: { firstName: string; lastName: string; email: string; password: string; captchaToken?: string }): Promise<RegisterOutcome>;
   /** Send a reset link. Must not reveal whether the email belongs to an account. */
-  requestPasswordReset(input: { email: string }): Promise<void>;
+  requestPasswordReset(input: { email: string; captchaToken?: string }): Promise<PasswordResetRequestOutcome>;
   /** Confirm an email address from a one-time link. Never signs the visitor in or changes their cookies. */
   confirmEmail(input: { tokenHash: string }): Promise<ConfirmEmailOutcome>;
   /**

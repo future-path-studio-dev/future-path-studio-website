@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authError, fakeSupabase, formData, RedirectSignal, unconfirmedUser, type FakeSupabase } from '../support/fakeSupabase';
 
+// Abuse protection is tested in tests/unit/abuse; here it always allows.
+vi.mock('@/features/abuse/guard', () => ({ guardAction: async () => ({ status: 'allowed', permit: null }) }));
+
+
 // The Server Actions run against the real Supabase provider with fake Supabase
 // clients in place of the network. `cookieClient` is the per-request client
 // bound to the browser's cookies; `isolatedClient` is the cookie-less client
@@ -108,11 +112,18 @@ describe('signIn', () => {
     expect(supabase.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
   });
 
-  it('reports unexpected failures (for example rate limits) as a generic error', async () => {
+  it('reports Supabase\'s rate limit as "rate_limited" and a rejected CAPTCHA as "captcha_failed"', async () => {
     supabase.auth.signInWithPassword.mockResolvedValueOnce({
       data: { user: null, session: null },
       error: authError('over_request_rate_limit', 429),
     });
+    expect(await signIn(idle, login())).toEqual({ status: 'rate_limited' });
+    supabase.auth.signInWithPassword.mockResolvedValueOnce({ data: { user: null, session: null }, error: authError('captcha_failed', 400) });
+    expect(await signIn(idle, login())).toEqual({ status: 'captcha_failed' });
+  });
+
+  it('reports other unexpected failures as a generic error', async () => {
+    supabase.auth.signInWithPassword.mockResolvedValueOnce({ data: { user: null, session: null }, error: authError('unexpected_failure', 500) });
     expect(await signIn(idle, login())).toEqual({ status: 'error' });
   });
 });
@@ -166,8 +177,13 @@ describe('requestPasswordReset', () => {
     expect(supabase.auth.resetPasswordForEmail).toHaveBeenCalledWith('client@example.com');
   });
 
-  it('reports a failed request (for example the email rate limit) as an error', async () => {
+  it('reports Supabase\'s email rate limit as "rate_limited" (S2), not as a generic error', async () => {
     supabase.auth.resetPasswordForEmail.mockResolvedValueOnce({ data: {}, error: authError('over_email_send_rate_limit', 429) });
+    expect(await requestPasswordReset(idle, formData({ email: 'client@example.com' }))).toEqual({ status: 'rate_limited' });
+  });
+
+  it('reports any other failed request as an error', async () => {
+    supabase.auth.resetPasswordForEmail.mockResolvedValueOnce({ data: {}, error: authError('unexpected_failure', 500) });
     expect(await requestPasswordReset(idle, formData({ email: 'client@example.com' }))).toEqual({ status: 'error' });
   });
 });
