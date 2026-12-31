@@ -28,20 +28,17 @@ Shared pieces:
   - Enquiries: New, In progress, Resolved. These match the `enquiries.status` values.
   - Consultations: Pending, Confirmed, Completed, Cancelled. These match the `consultation_requests.status` values. Consultations are split into Upcoming (pending or confirmed) and Past.
 
-## Data (backend boundary)
+## Data (W5-U2, live queries)
 
-All pages read one object from `getClientPortalData()` in `features/client/portalData.ts`. Both every `/client/*` page component (inside `<Suspense>`) and `getClientPortalData()` call `requireUser()` before any data—including local sample data—is returned.
+All pages read one object from `getClientPortalData()` in `features/client/portalData.ts`. Every `/client/*` page component (inside `<Suspense>`) and `getClientPortalData()` call `requireUser()` before any data is returned.
 
-- **Local development (`npm run dev`):** returns sample data only after `requireUser()` succeeds, so the pages can be built, reviewed and screenshotted without exposing guest data.
-- **Everywhere else, until connected:** returns empty lists (`source: "unavailable"`) after `requireUser()` succeeds. Each page then shows its empty state. No sample data reaches production.
-- **To connect it (W5-U2):**
-  1. Keep `const user = await requireUser();`.
-  2. Query `enquiries`, `consultation_requests`, `saved_resources` (joined to `resources`) and `profiles` through the user's own session, filtered by `user.id` so that RLS and explicit ownership filters apply.
-  3. Map the rows to `features/client/types.ts` and return `source: "live"`.
+- **Live reads:** after `requireUser()`, `getClientPortalData()` uses the signed-in user's own cookie client (`createSupabaseServerClient()`) and queries `profiles` by `id` and `enquiries` / `consultation_requests` / `saved_resources` (joined to `resources`) by `user_id`, with explicit ownership filters in addition to RLS. Only the columns listed in `docs/DATA_CONTRACT.md` section 9 are selected.
+- **Per-section results:** each section is `{ status: "ok", data }` or `{ status: "unavailable" }` (`PortalResult<T>` in `features/client/types.ts`). Empty is a successful `ok` result; a failed query is `unavailable` and the page shows an unavailable message, never an empty state.
+- **Invalid data:** unknown enum values or malformed rows make that section `unavailable` (`invalid_data` is logged). Errors are logged as a code only, not messages, emails or row contents.
+- **Unpublished saved item:** RLS returns the saved row with a null embedded resource, so the list shows a neutral "This resource is no longer available" entry with no title, slug, category or link.
+- **Demo data:** sample fixtures are only returned when `NODE_ENV=development` **and** `PORTAL_DEMO_MODE=true`; the portal shows a visible "Demo data" notice. Preview and production builds always query live rows.
 
-  Nothing in the pages needs to change.
-
-**Profile form:** `features/client/updateProfile.ts` calls `requireUser()` before reading or validating `FormData`, validates the fields, and currently returns `unavailable`. When wired (W5-U3), it should update `profiles` for the verified `user.id` only and must never change `role` or `email`. Email is read-only in the UI.
+**Profile form (W5-U3, pending on this branch):** `features/client/updateProfile.ts` calls `requireUser()` before reading or validating `FormData`, validates the fields, and currently returns `unavailable`. W5-U3 wires the own-row update and must never change `role` or `email`. Email is read-only in the UI.
 
 ## Portal layout and wiring (after PR #21)
 

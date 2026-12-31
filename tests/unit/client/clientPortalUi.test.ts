@@ -33,11 +33,19 @@ const { default: SavedResourcesList } = await import('@/components/client/SavedR
 const { default: ProfileForm } = await import('@/components/client/ProfileForm');
 
 const emptyPortalData: ClientPortalData = {
-  source: 'unavailable',
-  profile: null,
-  enquiries: [],
-  consultations: [],
-  savedResources: [],
+  source: 'live',
+  profile: { status: 'ok', data: null },
+  enquiries: { status: 'ok', data: [] },
+  consultations: { status: 'ok', data: [] },
+  savedResources: { status: 'ok', data: [] },
+};
+
+const unavailablePortalData: ClientPortalData = {
+  source: 'live',
+  profile: { status: 'unavailable' },
+  enquiries: { status: 'unavailable' },
+  consultations: { status: 'unavailable' },
+  savedResources: { status: 'unavailable' },
 };
 
 beforeEach(() => {
@@ -95,29 +103,51 @@ describe('client dashboard and list states', () => {
     expect(html).toContain('You haven’t sent any enquiries yet.');
   });
 
+  it('labels sample data and never presents a failed read as empty', () => {
+    const sampleHtml = renderToStaticMarkup(React.createElement(ClientDashboard, { data: sampleClientPortalData }));
+    expect(sampleHtml).toContain('Demo data.');
+    expect(sampleHtml).toContain('not a real account');
+
+    const unavailableHtml = renderToStaticMarkup(React.createElement(ClientDashboard, { data: unavailablePortalData }));
+    expect(unavailableHtml).toContain('Some account data is temporarily unavailable.');
+    expect(unavailableHtml).toContain('Enquiries are temporarily unavailable.');
+    expect(unavailableHtml).toContain('Consultation requests are temporarily unavailable.');
+    expect(unavailableHtml).not.toContain('You have no upcoming consultations.');
+    expect(unavailableHtml).not.toContain('You haven’t sent any enquiries yet.');
+  });
+
   it('renders enquiries, consultations (upcoming/past), and saved resources or their empty states', () => {
-    const enquiriesHtml = renderToStaticMarkup(React.createElement(EnquiriesList, { enquiries: sampleClientPortalData.enquiries }));
+    const enquiriesHtml = renderToStaticMarkup(React.createElement(EnquiriesList, { enquiries: sampleClientPortalData.enquiries.data }));
     expect(enquiriesHtml).toContain('TAS development enquiry');
     expect(renderToStaticMarkup(React.createElement(EnquiriesList, { enquiries: [] }))).toContain('No enquiries yet');
 
     const consultationsHtml = renderToStaticMarkup(
-      React.createElement(ConsultationsList, { consultations: sampleClientPortalData.consultations }),
+      React.createElement(ConsultationsList, { consultations: sampleClientPortalData.consultations.data }),
     );
     expect(consultationsHtml).toContain('Upcoming');
     expect(consultationsHtml).toContain('Past');
     expect(renderToStaticMarkup(React.createElement(ConsultationsList, { consultations: [] }))).toContain('No consultations yet');
 
     const savedHtml = renderToStaticMarkup(
-      React.createElement(SavedResourcesList, { resources: sampleClientPortalData.savedResources }),
+      React.createElement(SavedResourcesList, { resources: sampleClientPortalData.savedResources.data }),
     );
     expect(savedHtml).toContain('href="/resources/tas-templates"');
+    expect(savedHtml).toContain('TAS &amp; Assessment');
     expect(renderToStaticMarkup(React.createElement(SavedResourcesList, { resources: [] }))).toContain('No saved resources yet');
+
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(SavedResourcesList, {
+        resources: [{ id: 'saved-hidden', resourceSlug: null, title: null, category: null, savedAt: '2026-12-01T00:00:00Z' }],
+      }),
+    );
+    expect(hiddenHtml).toContain('This resource is no longer available');
+    expect(hiddenHtml).not.toContain('/resources/');
   });
 });
 
 describe('profile form validation and server responses', () => {
   it('renders editable profile fields, read-only email, and password reset link', () => {
-    const html = renderToStaticMarkup(React.createElement(ProfileForm, { profile: sampleClientPortalData.profile }));
+    const html = renderToStaticMarkup(React.createElement(ProfileForm, { profile: sampleClientPortalData.profile.data }));
 
     expect(html).toContain('name="firstName"');
     expect(html).toContain('name="lastName"');
@@ -129,7 +159,7 @@ describe('profile form validation and server responses', () => {
 
   it('renders saved, unavailable, and error banners accurately', () => {
     mockedActionState = [{ status: 'saved', values: { firstName: 'Alex', lastName: 'Taylor', organisation: '' } }, () => {}, false];
-    const savedHtml = renderToStaticMarkup(React.createElement(ProfileForm, { profile: sampleClientPortalData.profile }));
+    const savedHtml = renderToStaticMarkup(React.createElement(ProfileForm, { profile: sampleClientPortalData.profile.data }));
     expect(savedHtml).toContain('Saved.');
     expect(savedHtml).toContain('Your details have been updated.');
 
