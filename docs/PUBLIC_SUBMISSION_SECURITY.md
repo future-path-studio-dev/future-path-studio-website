@@ -134,6 +134,9 @@ Reviewed: the v1 proof of concept (SQL and TypeScript), every path that can inse
 | R13 | Cloudflare test keys (always pass) were accepted on Vercel Preview, a publicly reachable environment that shares the hosted dev Supabase project | Medium (config) | Test keys are refused by default and need an explicit local-only opt-in; Vercel always refuses them (`PROVIDER_CONFIGURATION.md` §0.1). Strengthened 31 December 2026: the first fix relied on Vercel's variables being visible | `guard.test.ts`, `providers.test.ts` |
 | R14 | Login, registration and forgot-password accepted a request with **no** CAPTCHA token (found 31 December 2026) | Medium while Supabase CAPTCHA is off | The guard refuses a missing or malformed token before calling Supabase. Only Supabase can tell whether a token is genuine, so R11 still applies | `authCaptcha.test.ts`, `guard.test.ts` |
 | R15 | A missing sitekey was not reported: the server enforced, but the form had no widget and could not work (found 31 December 2026) | Low (availability) | The sitekey is part of the required configuration, checked as built; the form says when the security check is not available | `guard.test.ts` |
+| R16 | The sign-in limit per email was shared by all sources and counted before the CAPTCHA was verified, so a stranger could keep a person signed out with junk attempts (found 31 December 2026) | Medium (availability) | Counted per source and email together; the per-IP limit is unchanged. Remaining spread-out guessing: `PROVIDER_CONFIGURATION.md` §5.2. The same weakness stays, on purpose, for password-reset requests (§5.3 there) | `guard.test.ts`, `providers.test.ts` |
+| R17 | With Vercel's system variables hidden, or without a valid address header, all visitors shared one "unknown" allowance and a few could block everyone (found 31 December 2026) | Low (needs a wrong setting) | Real keys without `VERCEL=1` are refused; a Vercel request without a valid address is refused (`PROVIDER_CONFIGURATION.md` §5.1) | `guard.test.ts`, `providers.test.ts` |
+| R18 | Each IPv6 address had its own allowance, although one subscriber controls a whole /64 (found 31 December 2026) | Medium once R16 is fixed | IPv6 is counted by /64 in every per-IP limit; IPv4-mapped addresses count as IPv4 | `guard.test.ts`, `providers.test.ts` |
 
 **Verified as correct (no change needed):**
 
@@ -212,6 +215,17 @@ Public submissions are not live today: on `develop` every store returns `null` a
 | With PR #50, the local CSP checkpoint `1388520` and `develop` `42db2f5` (disposable worktree) | Vitest 281; Playwright 130 in Chromium, 195 in Firefox and WebKit |
 | Same combination, production build over local HTTPS, real Turnstile widget with test keys, fake Auth and Upstash, contact writes to the real gated database (contact store stand-in) | 239/239, including 21 refused or limited configurations and failures |
 | Mutation check of the new configuration and guard rules | 9/9 caught |
+
+**Re-run on 31 December 2026** with the R16–R18 rate-limit changes (no migration changed; local and disposable only):
+
+| Suite | Result |
+|---|---|
+| The three SQL suites, and the direct REST attacks | same counts as above, all pass |
+| This branch: Vitest, Playwright (Chromium desktop and mobile) | 286, 98 passed |
+| With PR #50, the CSP checkpoint `1388520` and `develop` `42db2f5` | Vitest 292; Playwright 130 in Chromium, 195 in Firefox and WebKit |
+| Production build over local HTTPS, as above | 239/239. In one earlier run Cloudflare's widget gave no token in mobile WebKit; three repeats passed, cause not confirmed |
+| Simulated Vercel edge: real-looking keys, `VERCEL=1`, address headers overwritten by a local proxy, stubbed widget and siteverify, counting fake Redis | 28/28: other sources unaffected, made-up headers ignored, missing address or hidden `VERCEL` refused |
+| Mutation check of the new rate-limit and address rules | 11/11 caught |
 
 ## 10. Remaining limitations
 

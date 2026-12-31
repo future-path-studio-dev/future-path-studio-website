@@ -28,7 +28,8 @@ import { createUpstashRateLimiter } from "./upstash";
 //                   limiter, no CAPTCHA. Logged once. Never chosen by a
 //                   production build (next build / next start / Vercel).
 //   "misconfigured" anything else, including a production build with nothing
-//                   configured or a partial configuration. Every protected
+//                   configured, a partial configuration, or real keys without
+//                   VERCEL=1 (no trusted visitor address). Every protected
 //                   action then fails closed ("unavailable"). Logged once.
 //
 // Cloudflare's test keys always pass (or always fail), so they are never
@@ -136,6 +137,12 @@ export function buildAbuseConfig(
     if (onAnyVercel) problems.push("Turnstile test keys on a Vercel deployment");
     if (!hostnames.every((h) => LOOPBACK.has(h))) problems.push("Turnstile test keys need TURNSTILE_ALLOWED_HOSTNAMES to be localhost only");
     if (!supabaseUrls.every(isLoopbackUrl)) problems.push("Turnstile test keys need a local NEXT_PUBLIC_SUPABASE_URL");
+  }
+  // Per-visitor limits need an address only Vercel's edge can vouch for. With
+  // its system variables hidden, or on another host, every visitor would share
+  // one allowance. Accepted test keys mean one local machine, where that is fine.
+  if (!onVercel && !testKeys) {
+    problems.push("VERCEL is not 1, so visitor addresses cannot be trusted (enable access to System Environment Variables in Vercel)");
   }
   if (problems.length > 0) return { mode: "misconfigured", problems };
 

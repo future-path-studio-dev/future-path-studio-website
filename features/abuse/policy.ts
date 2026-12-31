@@ -3,6 +3,13 @@ import type { ProtectedAction, RateLimitScope } from "./types";
 // Proposed limits (docs/S1_S2_IMPLEMENTATION_PLAN.md §4.4). They need the
 // client's agreement before launch; changing a number here is the whole change.
 //
+// Limits are counted before the CAPTCHA is verified, so anyone can use up an
+// allowance with junk tokens. A limit keyed on the email alone therefore lets a
+// stranger block that person:
+//   - sign_in counts "ip_email" (this source on this email), not "email";
+//   - password_reset_request keeps "email" on purpose, because it also stops
+//     recovery-email floods (docs/PROVIDER_CONFIGURATION.md §5.3).
+//
 // captcha:
 //   "supabase" — the token is forwarded to Supabase Auth, which verifies it
 //                (CAPTCHA enabled in the dashboard). The app must not verify it
@@ -24,7 +31,7 @@ export const ACTION_POLICIES: Readonly<Record<ProtectedAction, ActionPolicy>> = 
   sign_in: {
     limits: [
       { scope: "ip", limit: 10, windowSeconds: 15 * MINUTE },
-      { scope: "email", limit: 5, windowSeconds: 15 * MINUTE },
+      { scope: "ip_email", limit: 5, windowSeconds: 15 * MINUTE },
     ],
     captcha: "supabase",
     gate: false,

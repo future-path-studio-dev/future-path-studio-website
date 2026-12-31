@@ -9,7 +9,7 @@
   - `features/abuse/` (guard, Turnstile verifier, Upstash REST limiter, trusted IP, HMAC keys, config);
   - `components/security/TurnstileField.tsx`;
   - `components/auth/ProtectionNotice.tsx`;
-  - `tests/unit/abuse/` (72 tests).
+  - `tests/unit/abuse/` (83 tests).
 - **Deviation from this plan:** the limiter uses the Upstash REST API directly (fixed window, atomic `/multi-exec`), not the `@upstash/ratelimit` SDK. That avoids a new dependency and the SDK's allow-on-timeout default.
 
 Prepared 28 December 2026 by Binaya. Provider facts were checked against the official documentation on that date; links are in §9. Re-check prices and limits before approval.
@@ -28,7 +28,7 @@ Neither choice needs a service-role or secret Supabase key.
   - Supabase's per-IP auth limits therefore count the server's IP addresses (Vercel's), not the visitor's.
   - One abuser can exhaust the shared bucket for everyone, or spread attempts so they never hit it.
 - Supabase can rate-limit by the real visitor IP through `Sb-Forwarded-For`, but only for requests made with a **secret** API key. This app deliberately uses no secret key on the server.
-- So the app enforces its own per-visitor and per-email limits (S2), and CAPTCHA (S1) raises the cost of automation.
+- So the app enforces its own per-visitor limits, and a per-email limit on password resets (S2), and CAPTCHA (S1) raises the cost of automation.
 - **Public submissions** go straight into the database (PR #40): contact enquiries, bookings and resource enquiries. Without S1 and S2, a script can fill the admin inbox and the database. This becomes a **launch blocker** the moment PR #40 merges.
 
 ## 2. Accounts and costs
@@ -110,10 +110,11 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 ### 4.3 Distributed rate-limit keys
 
-- **Client IP.** On Vercel, use `x-vercel-forwarded-for`. Vercel overwrites client-supplied forwarding headers, and this one stays reliable even if another proxy is later put in front. Fall back to `x-forwarded-for` (first value), then the literal `unknown`, which is one shared, stricter bucket.
-  - Outside Vercel, these headers are spoofable, so local development uses the development mode in §4.5.
+- **Client IP.** On Vercel, use `x-vercel-forwarded-for`. Vercel overwrites client-supplied forwarding headers, and this one stays reliable even if another proxy is later put in front. Fall back to `x-forwarded-for` (first value) only when it is absent. A request on Vercel without a valid address is refused, and so is a real-key configuration without `VERCEL=1`: a shared `unknown` bucket is used only on a local machine (`PROVIDER_CONFIGURATION.md` §5.1).
+  - Outside Vercel, these headers are spoofable, so they are ignored.
+  - IPv6 addresses are counted by /64.
 - **Key format.** `fps:rl:v1:<action>:<scope>:<HMAC-SHA-256(RATE_LIMIT_KEY_SECRET, value)>`.
-  - The scope is `ip`, `email` or `user`.
+  - The scope is `ip`, `email`, `ip_email` or `user`. For `ip_email` the value is the JSON array `[ip, email]`, so the two parts cannot be confused.
   - Emails are trimmed and lower-cased first.
   - No raw IP, email or user id is stored in Redis or in analytics. `analytics: false` (the default), and no `denyList` with raw values.
 - **Algorithm.** `Ratelimit.slidingWindow`, regional (not multi-region), with `ephemeralCache` created at module scope and a short `timeout` (1 s).
@@ -122,7 +123,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 
 | Action | Per IP | Per email / user | Notes |
 | --- | --- | --- | --- |
-| Sign-in | 10 / 15 min | 5 / 15 min | Failed and successful attempts both count |
+| Sign-in | 10 / 15 min | 5 / 15 min per IP and email together | Failed and successful attempts both count. Not per email alone: a stranger could then block the account (`PROVIDER_CONFIGURATION.md` §5.2) |
 | Register | 5 / hour | — | |
 | Forgot password | 5 / hour | 3 / hour | When limited, "Too many attempts" is shown. That reveals nothing about which accounts exist, because attempts are counted for every address |
 | Confirm email / reset password submit | 10 / 15 min | — | |

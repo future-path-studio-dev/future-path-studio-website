@@ -5,7 +5,7 @@ import type { GateAction } from "@/features/submissions/gateToken";
 import { createSubmissionPermit } from "@/features/submissions/permit";
 import { clientIp, UNKNOWN_IP } from "./clientIp";
 import { getAbuseConfig, type AbuseConfig } from "./config";
-import { rateLimitKey } from "./keys";
+import { rateLimitKey, scopeIdentity } from "./keys";
 import { ACTION_POLICIES } from "./policy";
 import { readCaptchaToken } from "./turnstile";
 import type { GuardResult, ProtectedAction } from "./types";
@@ -46,9 +46,15 @@ export async function guardAction(
   if (policy.gate && !config.gate) return { status: "unavailable" };
   const headerList = deps.headers ?? (await requestHeaders());
   const ip = clientIp(headerList, { onVercel: config.onVercel });
+  if (config.onVercel && ip === UNKNOWN_IP) {
+    // Vercel always sets the address. Without it every visitor would share one
+    // allowance and could lock the others out, so refuse instead.
+    console.error("Abuse protection: no trusted visitor address on this Vercel request; refused");
+    return { status: "unavailable" };
+  }
 
   for (const { scope, limit, windowSeconds } of policy.limits) {
-    const identity = scope === "ip" ? ip : scope === "email" ? input.email : input.userId;
+    const identity = scopeIdentity(scope, { ip, email: input.email, userId: input.userId });
     // A missing email or user id is a programming error: refuse rather than skip the limit.
     if (!identity) return { status: "unavailable" };
     const result = await config.limiter.consume(rateLimitKey(config.keySecret, action, scope, identity), limit, windowSeconds);

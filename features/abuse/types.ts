@@ -18,7 +18,8 @@ export type ProtectedAction =
   | "booking"
   | "resource_enquiry";
 
-export type RateLimitScope = "ip" | "email" | "user";
+/** "ip_email" counts one source's attempts on one email, so other sources cannot use up its allowance. */
+export type RateLimitScope = "ip" | "email" | "ip_email" | "user";
 
 export type RateLimitResult =
   | { status: "allowed" }

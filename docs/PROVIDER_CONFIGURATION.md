@@ -46,7 +46,7 @@ Vercel → Project → Settings → Environment Variables. Variable **types**: *
 | `SUBMISSION_GATE_KEY_ID` | Config | Preview, branch `develop` | e.g. `dev1` | only after the gate migration is applied |
 | `SUBMISSION_GATE_KEY` | **Secret** | Preview, branch `develop` | `SELECT private.create_submission_gate_key('dev1');` (shown once) | only after the gate migration is applied |
 | `TURNSTILE_ALLOW_TEST_KEYS` | — | **never on Vercel** | — | Local and CI only (§0.1) |
-| `VERCEL`, `VERCEL_ENV` | set by Vercel | — | — | Never set by hand. Keep "Automatically expose System Environment Variables" on: visitor IPs for rate limits are only trusted when `VERCEL=1`; without it all visitors share one limit |
+| `VERCEL`, `VERCEL_ENV` | set by Vercel | — | — | Never set by hand. Keep **Enable access to System Environment Variables** on: visitor addresses are trusted only when `VERCEL=1`, and without it every protected action is refused (§5.1) |
 
 **Restricting sensitive values to trusted deployments.**
 - Scope every Secret to **Preview → branch `develop`** only. Feature-branch Previews then lack them and refuse protected actions (fail closed), so code that is not yet merged never handles real provider credentials.
@@ -72,7 +72,8 @@ Any partial configuration is `misconfigured` and fails closed, in `next dev` too
 
 | Configuration | Result |
 |---|---|
-| Everything set, real keys | `enforcing` |
+| Everything set, real keys, `VERCEL=1` | `enforcing` |
+| Everything set, real keys, `VERCEL` missing or not `1` (hidden system variables, or another host) | refused (§5.1) |
 | Nothing set, `next dev`, no Vercel variable | `development` |
 | Nothing set, any production build or Vercel | refused |
 | Any one of the six variables missing, empty or only spaces | refused |
@@ -162,15 +163,61 @@ One check = one Upstash `multi-exec` transaction of three commands (SET … NX, 
 
 | Action | Limit (fixed window) | Justification |
 |---|---|---|
-| Sign-in | 10 / 15 min per IP; 5 / 15 min per email | A person mistyping a password rarely needs more than 5 tries; per-email stops spraying one account from many IPs; per-IP allows a shared office/NAT a few users |
+| Sign-in | 10 / 15 min per IP; 5 / 15 min per IP **and** email together | A person mistyping a password rarely needs more than 5 tries; counting the pair means nobody else can use up that person's allowance (§5.2); per-IP stops one source trying many accounts and allows a shared office/NAT a few users |
 | Register | 5 / hour per IP | Genuine households/offices register rarely; bots register in bulk |
-| Forgot password | 5 / hour per IP; 3 / hour per email | Each request can send an email (cost, SMTP reputation); per-email stops mail-bombing one inbox; counted for every address so the response does not reveal whether an account exists |
+| Forgot password | 5 / hour per IP; 3 / hour per email from all sources (§5.3) | Each request can send an email (cost, SMTP reputation); per-email stops mail-bombing one inbox; counted for every address so the response does not reveal whether an account exists |
 | Reset password / confirm email submit | 10 / 15 min per IP | Token-protected; limit only stops hammering |
 | Contact enquiry | 5 / hour per IP | Real visitors send one or two; protects the admin inbox |
 | Booking | 5 / hour per IP | Same |
 | Resource enquiry | 10 / day per user | Signed-in; per-user is the meaningful identity |
 
 Values are a starting point for the client to confirm; they change by redeploying, never by a runtime switch.
+
+"Per IP" means the full address for IPv4 and the /64 network for IPv6. One IPv6 subscriber normally controls a whole /64 and could otherwise use a new address for every attempt.
+
+### 5.1 Where the visitor's address comes from
+
+- Only Vercel's edge is trusted, and only when `VERCEL=1`. The address is `x-vercel-forwarded-for`, or `x-forwarded-for` if that header is absent; Vercel overwrites both. No other header (`x-real-ip`, `forwarded`, `cf-connecting-ip`) is read.
+- **`VERCEL` is not `1` with real keys:** the configuration is refused and `VERCEL is not 1…` is logged. Forwarding headers could be forged there, and ignoring them would put every visitor in one shared allowance, so a few people could block everyone.
+- **A Vercel request without a valid address:** that request is refused and logged, for the same reason. It is not expected in normal operation.
+- **Local development and isolated testing with test keys** (§0.1) use one shared allowance, which is fine on one machine. Forwarding headers are ignored there.
+- **Limit:** the app cannot prove that it runs on Vercel. Setting `VERCEL=1` by hand on another host would make forged headers trusted: never do that. Moving to another host needs a code change here first.
+
+**Check during hosted set-up (required):**
+1. Vercel → Project → Settings → Environment Variables → **Enable access to System Environment Variables** is on; redeploy after changing it.
+2. The function log of the `develop` deployment shows neither `VERCEL is not 1` nor `no trusted visitor address`.
+3. From one network, make 6 wrong sign-ins for a test account: the 6th says "Too many attempts". From a second network (for example a phone on mobile data), a sign-in to the same account still works. This proves that visitors are counted separately.
+4. Repeat step 3 from the first network while sending a made-up `x-forwarded-for` and `x-vercel-forwarded-for`: it must stay limited.
+
+### 5.2 Sign-in: why the pair, and what remains
+
+Limits are counted before the CAPTCHA is verified (Supabase verifies it later). With a limit per email, anyone could send 5 junk attempts every 15 minutes and keep a person signed out. Counting the source and the email together removes that. A stranger can now block someone only from the same address (shared office, mobile carrier NAT or IPv6 /64).
+
+**The cost:** the app no longer caps guesses on one account across many sources. Each source gets 5 per 15 minutes (480 a day) on one account, so 1,000 addresses could make 480,000 guesses a day. The old limit gave no protection against callers who use the Supabase API directly, because those requests never reach the app (R11).
+
+| Control | What it does | Status |
+|---|---|---|
+| Supabase CAPTCHA | Every guess needs its own solved challenge, in the app **and** for direct API calls. The main control | **Off until §4.1; required before launch** |
+| Supabase Auth limits (§4.2) | 150 sign-ins per 5 min per address as Supabase sees it. App traffic shares Vercel's addresses | On by default |
+| Per-IP limit | 10 per 15 min for one source over all accounts | Implemented |
+| Password rules at registration | Rule out the weakest passwords | Implemented |
+| Multi-factor sign-in for administrators | A guessed password is not enough | Not implemented; recommended |
+| Alert on failed sign-ins per account (Supabase Auth logs) | Shows a slow, spread-out attack | To set up (§8) |
+
+A per-account limit that refuses sign-in must not be added back: it is the lockout again.
+
+### 5.3 Password reset: current rule and recommended design (not implemented)
+
+**Current rule, kept on purpose:** 3 requests per hour per email from all sources. It guarantees that nobody receives more than 3 recovery emails an hour through this form. The price is that a stranger can use up the 3 requests with junk tokens, **without any email being sent**, and stop that person from asking for a reset for up to an hour at a time.
+
+Counting source and email together, as for sign-in, would remove the blocking but also the protection: every new source could cause 3 more emails.
+
+**Recommended design (needs approval, and Supabase CAPTCHA on first):**
+1. Before calling Supabase: 5 per hour per IP (unchanged) and 3 per hour per IP and email together. Junk attempts then use up only the sender's own allowance.
+2. Keep 3 per hour per email, but count only requests that Supabase **accepted**, that is, after it verified the CAPTCHA. Reserve a place before the call and give it back if Supabase refuses the token, in one atomic step each, so that simultaneous requests cannot exceed 3.
+3. At that limit, show the same neutral "check your email" answer instead of "Too many attempts".
+
+Blocking someone would then cost 3 solved challenges an hour, and each one has sent that person a real email; the newest link still works until it expires. Both aims are met except for that remainder. While Supabase CAPTCHA is off, junk tokens are accepted, so this design would protect no better than the current rule. It needs a new limiter operation (reserve and give back) and tests for a crash between the two steps, which should leave the place used.
 
 **Expected usage (estimate, dev and early production):**
 
@@ -193,6 +240,7 @@ Each refused flood request also costs one check (3 commands): about **165,000 fl
 | Token missing, expired or already used | `captcha_failed` | "Please complete the verification and try again." | Nothing written; widget resets |
 | Too many attempts | `rate_limited` | "Too many attempts. Please wait a few minutes and try again." | Nothing written |
 | Gate key missing / wrong | guard `unavailable`, or database `42501` | "We can't accept the form right now…" | Nothing written |
+| `VERCEL` hidden or not `1` with real keys, or a Vercel request without a valid visitor address (§5.1) | `misconfigured` or guard `unavailable` | same as an Upstash outage | Nothing written |
 | Widget failed to load, so no token | guard `captcha_failed` (Supabase not called); notice shown in the form | "Please complete the verification…" | — |
 
 Recovery is automatic when the provider returns. A Vercel rollback to a build without S1/S2 does **not** reopen public submissions (the database gate stays); it would remove the app-level limits on auth forms, which Supabase CAPTCHA and Supabase limits still cover. Any such rollback is a recorded operator decision.
@@ -214,10 +262,12 @@ Logged (server, Vercel function logs): event name + error code/status only.
 | Log line | Meaning | Suggested alert |
 |---|---|---|
 | `Abuse protection is not configured; protected actions are refused: <variable names>` | Start-up misconfiguration | Any occurrence on dev/production |
+| `Abuse protection: no trusted visitor address on this Vercel request; refused` | Vercel did not supply a valid address (§5.1) | Any occurrence |
 | `Rate limiter request failed status=…` / `…unexpected response` | Upstash outage, auth error or quota exceeded (HTTP 400) | > 5 in 5 min |
 | `Turnstile siteverify failed …` / `…rejected the request <error-codes>` | Cloudflare outage or bad secret (`invalid-input-secret`) | > 5 in 5 min; any `invalid-input-secret` |
 | `Failed to save contact enquiry SubmissionWriteError code=42501` | Gate key mismatch or rotation mistake | Any occurrence |
 | `Sign-in failed …` etc. (existing) | Supabase errors | existing |
+| Supabase → Logs → Auth: failed sign-ins for one account | Spread-out password guessing (§5.2) | > 50 per hour for one account |
 
 Never logged: tokens, CAPTCHA responses, IP addresses, emails, form values, Redis keys, gate keys. Upstash only ever stores HMAC digests as keys and counters as values.
 
@@ -250,7 +300,7 @@ Facts (29 December 2026): Resend free plan 100 emails/day, 3,000/month, up to 3 
 - Upstash REST API: https://upstash.com/docs/redis/features/restapi (`/multi-exec`, errors with HTTP 400)
 - Supabase Auth rate limits: https://supabase.com/docs/guides/auth/rate-limits and IP forwarding: https://supabase.com/docs/guides/auth/rate-limits/ip-forwarding (secret key required)
 - Supabase CAPTCHA: https://supabase.com/docs/guides/auth/auth-captcha; endpoint list from the Auth server source (`internal/api/api.go`, not stated in the docs)
-- Vercel request headers: https://vercel.com/docs/headers/request-headers (`x-forwarded-for` overwritten by Vercel; `x-vercel-forwarded-for`)
+- Vercel request headers: https://vercel.com/docs/headers/request-headers (`x-forwarded-for` overwritten by Vercel; `x-vercel-forwarded-for`); system variables: https://vercel.com/docs/environment-variables/system-environment-variables (must be enabled for the project; both checked again 31 December 2026)
 
 Not confirmed: Upstash's HTTP status for "max requests limit exceeded" (treated as any error: fail closed); whether pg_graphql is enabled on the hosted dev project (irrelevant to the gate, see gate doc §4 R3).
 - Turnstile hostname management: https://developers.cloudflare.com/turnstile/additional-configuration/hostname-management/ (subdomains included; no wildcards)

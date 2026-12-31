@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { clientIp } from '@/features/abuse/clientIp';
-import { rateLimitKey } from '@/features/abuse/keys';
+import { ipBucket, rateLimitKey, scopeIdentity } from '@/features/abuse/keys';
 import { createMemoryRateLimiter } from '@/features/abuse/memoryLimiter';
 import { createTurnstileVerifier, isTurnstileTestKey } from '@/features/abuse/turnstile';
 import { createUpstashRateLimiter } from '@/features/abuse/upstash';
@@ -24,20 +24,77 @@ describe('clientIp (trusted proxy headers)', () => {
   it('treats a value that is not an IP address as unknown', () => {
     expect(clientIp(h({ 'x-vercel-forwarded-for': 'evil<script>' }), { onVercel: true })).toBe('unknown');
     expect(clientIp(h({}), { onVercel: true })).toBe('unknown');
+    // An invalid Vercel header is not replaced by a weaker one.
+    expect(clientIp(h({ 'x-vercel-forwarded-for': 'x', 'x-forwarded-for': '203.0.113.8' }), { onVercel: true })).toBe('unknown');
   });
 });
 
-describe('rateLimitKey', () => {
-  it('contains no raw email or IP and normalises emails', () => {
-    const key = rateLimitKey('s'.repeat(32), 'sign_in', 'email', ' Client@Example.COM ');
-    expect(key).toMatch(/^fps:rl:v1:sign_in:email:[0-9a-f]{64}$/);
-    expect(key.toLowerCase()).not.toContain('example');
-    expect(key).toBe(rateLimitKey('s'.repeat(32), 'sign_in', 'email', 'client@example.com'));
-    expect(rateLimitKey('s'.repeat(32), 'sign_in', 'ip', '203.0.113.7')).not.toContain('203.0.113.7');
+describe('rate-limit identities and keys', () => {
+  const secret = 's'.repeat(32);
+  const pair = (ip: string, email: string) => scopeIdentity('ip_email', { ip, email });
+
+  it('keys contain no raw email or IP, only an HMAC', () => {
+    const who = { ip: '203.0.113.7', email: ' Client@Example.COM ' };
+    for (const scope of ['ip', 'email', 'ip_email'] as const) {
+      const key = rateLimitKey(secret, 'sign_in', scope, scopeIdentity(scope, who)!);
+      expect(key).toMatch(new RegExp(`^fps:rl:v1:sign_in:${scope}:[0-9a-f]{64}$`));
+      expect(key.toLowerCase()).not.toMatch(/example|client|203/);
+    }
   });
-  it('depends on the secret and the action', () => {
-    expect(rateLimitKey('a'.repeat(32), 'sign_in', 'ip', '1.1.1.1')).not.toBe(rateLimitKey('b'.repeat(32), 'sign_in', 'ip', '1.1.1.1'));
-    expect(rateLimitKey('a'.repeat(32), 'sign_in', 'ip', '1.1.1.1')).not.toBe(rateLimitKey('a'.repeat(32), 'register', 'ip', '1.1.1.1'));
+
+  it('normalises emails the same way in every scope', () => {
+    expect(scopeIdentity('email', { ip: '1.1.1.1', email: ' Client@Example.COM ' })).toBe('client@example.com');
+    expect(pair('1.1.1.1', ' Client@Example.COM ')).toBe(pair('1.1.1.1', 'client@example.com'));
+  });
+
+  it('keys depend on the secret, the action, the scope and both parts of a pair', () => {
+    const keys = [
+      rateLimitKey(secret, 'sign_in', 'ip', '1.1.1.1'),
+      rateLimitKey('b'.repeat(32), 'sign_in', 'ip', '1.1.1.1'),
+      rateLimitKey(secret, 'register', 'ip', '1.1.1.1'),
+      rateLimitKey(secret, 'sign_in', 'email', '1.1.1.1'),
+      rateLimitKey(secret, 'sign_in', 'ip_email', pair('1.1.1.1', 'a@example.com')!),
+      rateLimitKey(secret, 'sign_in', 'ip_email', pair('1.1.1.2', 'a@example.com')!),
+      rateLimitKey(secret, 'sign_in', 'ip_email', pair('1.1.1.1', 'b@example.com')!),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('pairs cannot collide by moving characters, separators or quotes between the parts', () => {
+    const pairs = [
+      ['1.1.1.1', '1a@example.com'],
+      ['1.1.1.11', 'a@example.com'],
+      ['a', 'b","c'],
+      ['a","b', 'c'],
+      ['a|b', 'c'],
+      ['a', 'b|c'],
+      ['a:b', 'c'],
+      ['a', 'b:c'],
+      ['a\\', '"b'],
+      ['a', '\\"b'],
+    ];
+    const identities = pairs.map(([ip, email]) => pair(ip, email));
+    expect(new Set(identities).size).toBe(pairs.length);
+    expect(identities.map((i) => JSON.parse(i!))).toEqual(pairs);
+  });
+
+  it('has no identity when a part is missing, so the guard refuses', () => {
+    expect(pair('1.1.1.1', '')).toBeNull();
+    expect(pair('1.1.1.1', '   ')).toBeNull();
+    expect(pair('', 'a@example.com')).toBeNull();
+    expect(scopeIdentity('email', { ip: '1.1.1.1' })).toBeNull();
+    expect(scopeIdentity('user', { ip: '1.1.1.1', userId: ' ' })).toBeNull();
+  });
+
+  it('counts IPv6 by /64 in any spelling, and IPv4-mapped addresses as IPv4', () => {
+    for (const ip of ['2001:db8:1:2::1', '2001:DB8:1:2:0:0:0:1', '2001:0db8:0001:0002:ffff:ffff:ffff:ffff', '2001:db8:1:2:3:4:203.0.113.7']) {
+      expect(ipBucket(ip)).toBe('2001:db8:1:2::/64');
+    }
+    expect(ipBucket('2001:db8:1:3::1')).toBe('2001:db8:1:3::/64');
+    expect(ipBucket('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(ipBucket('::1')).toBe('0:0:0:0::/64');
+    expect(ipBucket('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    for (const ip of ['::ffff:203.0.113.7', '::FFFF:cb00:7107', '203.0.113.7']) expect(ipBucket(ip)).toBe('203.0.113.7');
   });
 });
 

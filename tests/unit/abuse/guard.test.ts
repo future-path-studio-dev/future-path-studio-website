@@ -67,14 +67,79 @@ describe('guardAction', () => {
     expect((await guardAction('contact', { captchaToken: 't' }, { config, headers: new Headers({ 'x-vercel-forwarded-for': '198.51.100.9' }) })).status).toBe('allowed');
   });
 
-  it('limits sign-in per email across different IPs (5 per 15 minutes)', async () => {
+  const from = (ip: string) => new Headers({ 'x-vercel-forwarded-for': ip });
+  const signIn = (config: AbuseConfig, ip: string, email: string) => guardAction('sign_in', { email, captchaToken: 't' }, { config, headers: from(ip) });
+
+  it('limits repeated sign-in attempts from one source on one email (5 per 15 minutes), however the email is written', async () => {
     const { config } = enforcing();
-    for (let i = 0; i < 5; i++) {
-      const h = new Headers({ 'x-vercel-forwarded-for': `198.51.100.${i + 1}` });
-      expect((await guardAction('sign_in', { email: 'victim@example.com', captchaToken: 't' }, { config, headers: h })).status).toBe('allowed');
+    for (const email of ['ana@example.com', ' ANA@example.com', 'Ana@Example.com ', 'ana@EXAMPLE.com', 'ana@example.com']) {
+      expect((await signIn(config, '203.0.113.7', email)).status).toBe('allowed');
     }
-    const h = new Headers({ 'x-vercel-forwarded-for': '198.51.100.99' });
-    expect((await guardAction('sign_in', { email: ' VICTIM@example.com ', captchaToken: 't' }, { config, headers: h })).status).toBe('rate_limited');
+    expect((await signIn(config, '203.0.113.7', ' ANA@EXAMPLE.COM ')).status).toBe('rate_limited');
+  });
+
+  it('one source cannot use up the sign-in allowance of another source for the same email', async () => {
+    const { config } = enforcing();
+    for (let attacker = 1; attacker <= 20; attacker++) {
+      for (let i = 0; i < 6; i++) await signIn(config, `198.51.100.${attacker}`, 'victim@example.com');
+      expect((await signIn(config, `198.51.100.${attacker}`, 'victim@example.com')).status).toBe('rate_limited');
+    }
+    for (let i = 0; i < 5; i++) expect((await signIn(config, '203.0.113.7', 'victim@example.com')).status).toBe('allowed');
+  });
+
+  it('changing the email does not get round the per-IP sign-in limit (10 per 15 minutes)', async () => {
+    const { config } = enforcing();
+    for (let i = 0; i < 10; i++) expect((await signIn(config, '203.0.113.7', `user${i}@example.com`)).status).toBe('allowed');
+    expect((await signIn(config, '203.0.113.7', 'another@example.com')).status).toBe('rate_limited');
+  });
+
+  it('changing the address within one IPv6 /64 does not get round either sign-in limit', async () => {
+    const { config } = enforcing();
+    for (let i = 1; i <= 5; i++) expect((await signIn(config, `2001:db8:1:2::${i}`, 'ana@example.com')).status).toBe('allowed');
+    expect((await signIn(config, '2001:db8:1:2:ffff::1', 'ana@example.com')).status).toBe('rate_limited');
+    expect((await signIn(config, '2001:db8:1:3::1', 'ana@example.com')).status).toBe('allowed');
+
+    // The /64 is only for counting: Cloudflare gets the visitor's own address.
+    const other = enforcing();
+    for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2:ffff::1', '::ffff:203.0.113.7', '203.0.113.7']) {
+      await guardAction('contact', { captchaToken: 'tok' }, { config: other.config, headers: from(ip) });
+      expect(other.verify).toHaveBeenLastCalledWith({ token: 'tok', action: 'contact', remoteIp: ip });
+    }
+    const keys = other.consume.mock.calls.map(([key]) => key);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).toBe(keys[3]);
+    expect(keys[0]).not.toBe(keys[2]);
+  });
+
+  it('allows exactly the limit when attempts arrive at the same time', async () => {
+    const { config } = enforcing();
+    const results = await Promise.all(Array.from({ length: 30 }, () => signIn(config, '203.0.113.7', 'ana@example.com')));
+    expect(results.filter((r) => r.status === 'allowed')).toHaveLength(5);
+  });
+
+  it('keeps the email limit on password-reset requests across sources (recovery emails, 3 per hour)', async () => {
+    const { config } = enforcing();
+    const reset = (ip: string) => guardAction('password_reset_request', { email: 'ana@example.com', captchaToken: 't' }, { config, headers: from(ip) });
+    for (let i = 1; i <= 3; i++) expect((await reset(`198.51.100.${i}`)).status).toBe('allowed');
+    expect((await reset('198.51.100.4')).status).toBe('rate_limited');
+  });
+
+  it('refuses a Vercel request without a valid visitor address instead of sharing one allowance, logging no values', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { config, consume, verify } = enforcing();
+    for (const headers of [
+      new Headers(),
+      new Headers({ 'x-vercel-forwarded-for': 'not-an-ip', 'x-forwarded-for': '203.0.113.7' }),
+      new Headers({ 'x-vercel-forwarded-for': '' }),
+      new Headers({ 'x-real-ip': '203.0.113.7', forwarded: 'for=203.0.113.7', 'cf-connecting-ip': '203.0.113.7' }),
+    ]) {
+      for (const action of ['sign_in', 'register', 'password_reset_request', 'password_reset', 'email_confirm', 'contact', 'booking', 'resource_enquiry'] as const) {
+        expect(await guardAction(action, { email: 'a@example.com', userId: 'u1', captchaToken: 't' }, { config, headers })).toEqual({ status: 'unavailable' });
+      }
+    }
+    expect(consume).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(JSON.stringify(error.mock.calls)).not.toMatch(/not-an-ip|203\.0\.113|example\.com/);
   });
 
   it('fails closed when the limiter is unavailable (outage or timeout)', async () => {
@@ -175,6 +240,7 @@ describe('buildAbuseConfig', () => {
   // Made-up values in the shape of real ones.
   const full = {
     NODE_ENV: 'production',
+    VERCEL: '1',
     UPSTASH_REDIS_REST_URL: 'https://db.upstash.io',
     UPSTASH_REDIS_REST_TOKEN: 'token',
     RATE_LIMIT_KEY_SECRET: 'k'.repeat(32),
@@ -186,6 +252,7 @@ describe('buildAbuseConfig', () => {
   const TEST_SECRET = '1x0000000000000000000000000000000AA';
   const local = {
     ...full,
+    VERCEL: undefined,
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: TEST_SITE_KEY,
     TURNSTILE_SECRET_KEY: TEST_SECRET,
     TURNSTILE_ALLOWED_HOSTNAMES: 'localhost',
@@ -213,8 +280,18 @@ describe('buildAbuseConfig', () => {
     expect(buildAbuseConfig({ ...full, SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: GATE_HEX })).toMatchObject({ mode: 'enforcing', gate: { keyId: 'k1' } });
   });
 
+  it('refuses real keys when Vercel\'s system variable is missing or odd: visitor addresses could not be trusted', () => {
+    for (const NODE_ENV of ['production', 'development']) {
+      for (const VERCEL of [undefined, '', '0', 'true']) expect(problems({ ...full, NODE_ENV, VERCEL })).toMatch(/^VERCEL is not 1/);
+    }
+    // Only partly visible system variables are not enough either.
+    expect(problems({ ...full, VERCEL: undefined, VERCEL_ENV: 'production', VERCEL_URL: 'x.vercel.app' })).toMatch(/^VERCEL is not 1/);
+    // Isolated local testing needs no Vercel variable.
+    expect(problems(local)).toBe('enforcing');
+  });
+
   it('refuses when any one variable is missing, empty or only whitespace, even in development, naming it without its value', () => {
-    for (const name of Object.keys(full).filter((key) => key !== 'NODE_ENV')) {
+    for (const name of Object.keys(full).filter((key) => key !== 'NODE_ENV' && key !== 'VERCEL')) {
       for (const missing of [undefined, '', '  \t']) {
         for (const NODE_ENV of ['production', 'development']) expect(problems({ ...full, NODE_ENV, [name]: missing })).toBe(`${name} missing`);
       }
