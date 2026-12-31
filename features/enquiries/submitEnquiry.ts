@@ -1,5 +1,6 @@
 "use server";
 
+import { errorSummary } from "@/lib/errorSummary";
 import { getEnquiryStore } from "./store";
 import type { EnquiryResult } from "./types";
 import { readEnquiry, trimEnquiry, validateEnquiry } from "./validation";
@@ -25,7 +26,7 @@ export async function submitEnquiry(
   try {
     await store.save({ ...trimEnquiry(values), source: "contact-page" });
   } catch (error) {
-    console.error("Failed to save contact enquiry", error);
+    console.error("Failed to save contact enquiry", errorSummary(error));
     return { status: "error", values };
   }
 

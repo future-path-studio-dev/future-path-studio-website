@@ -4,6 +4,7 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { getSupabaseConfig } from "./config";
+import { sessionCookieOptions } from "./cookies";
 
 // Supabase client for Server Components, Server Actions and Route Handlers.
 // Create a new client per request; never share one across requests.
@@ -17,6 +18,8 @@ export async function createSupabaseServerClient(): Promise<SupabaseClient | nul
   if (!config) return null;
 
   return createServerClient(config.url, config.publishableKey, {
+    // HttpOnly session cookies (S3); see ./cookies.ts.
+    cookieOptions: sessionCookieOptions(),
     cookies: {
       getAll() {
         return cookieStore.getAll();
