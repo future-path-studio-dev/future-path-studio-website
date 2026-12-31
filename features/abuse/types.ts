@@ -50,7 +50,7 @@ export interface CaptchaVerifier {
 export type GuardResult =
   | {
       status: "allowed";
-      /** Token to forward to Supabase Auth (Supabase verifies it); undefined when none was sent. */
+      /** Token to forward to Supabase Auth, which verifies it. Always set for those actions when enforcing. */
       captchaToken?: string;
       /**
        * Public submissions (contact, booking, resource enquiry): a single-use

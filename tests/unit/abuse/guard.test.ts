@@ -33,6 +33,7 @@ function enforcing(overrides: { limiter?: (key: string, limit: number) => RateLi
     keySecret: 'k'.repeat(32),
     gate: overrides.gate === false ? null : { keyId: 'k1', key: Buffer.from(GATE_HEX, 'hex') },
     onVercel: true,
+    testKeys: false,
   };
   return { config, consume, verify };
 }
@@ -70,10 +71,10 @@ describe('guardAction', () => {
     const { config } = enforcing();
     for (let i = 0; i < 5; i++) {
       const h = new Headers({ 'x-vercel-forwarded-for': `198.51.100.${i + 1}` });
-      expect((await guardAction('sign_in', { email: 'victim@example.com' }, { config, headers: h })).status).toBe('allowed');
+      expect((await guardAction('sign_in', { email: 'victim@example.com', captchaToken: 't' }, { config, headers: h })).status).toBe('allowed');
     }
     const h = new Headers({ 'x-vercel-forwarded-for': '198.51.100.99' });
-    expect((await guardAction('sign_in', { email: ' VICTIM@example.com ' }, { config, headers: h })).status).toBe('rate_limited');
+    expect((await guardAction('sign_in', { email: ' VICTIM@example.com ', captchaToken: 't' }, { config, headers: h })).status).toBe('rate_limited');
   });
 
   it('fails closed when the limiter is unavailable (outage or timeout)', async () => {
@@ -101,6 +102,46 @@ describe('guardAction', () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it('refuses a missing, empty, malformed or oversized token on every auth action Supabase verifies, after counting the attempt', async () => {
+    const { config, consume, verify } = enforcing({ limiter: () => ({ status: 'allowed' }) });
+    const bad = [undefined, null, '', ' ', 'has space', 'line\nbreak', 'nul\0', 'tökén', 42, { a: 1 }, ['t'], new File(['x'], 't'), 'x'.repeat(2049)];
+    for (const action of ['sign_in', 'register', 'password_reset_request'] as const) {
+      for (const captchaToken of bad) {
+        expect(await guardAction(action, { email: 'a@example.com', captchaToken }, { config, headers: vercelHeaders })).toEqual({ status: 'captcha_failed' });
+      }
+      const longest = 'x'.repeat(2048);
+      expect(await guardAction(action, { email: 'a@example.com', captchaToken: longest }, { config, headers: vercelHeaders })).toMatchObject({ status: 'allowed', captchaToken: longest });
+    }
+    expect(consume).toHaveBeenCalled(); // floods of bad tokens are still rate limited
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for a token on email confirmation or recovery completion (bound to an emailed token)', async () => {
+    const { config, verify } = enforcing();
+    for (const action of ['email_confirm', 'password_reset'] as const) {
+      expect(await guardAction(action, {}, { config, headers: vercelHeaders })).toEqual({ status: 'allowed', captchaToken: undefined, permit: null });
+    }
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('allows a missing token only in local development mode, where there is no widget', async () => {
+    const config = buildAbuseConfig({ NODE_ENV: 'development' });
+    expect(config.mode).toBe('development');
+    expect((await guardAction('sign_in', { email: 'a@example.com' }, { config, headers: new Headers() })).status).toBe('allowed');
+    expect((await guardAction('register', { captchaToken: 'has space' }, { config, headers: new Headers() })).status).toBe('captcha_failed');
+  });
+
+  it('issues no permit when the CAPTCHA is missing, rejected or unavailable, so nothing can be written', async () => {
+    for (const captcha of [{ status: 'rejected', reason: 'missing' }, { status: 'rejected', reason: 'invalid' }, { status: 'unavailable' }] as const) {
+      const { config } = enforcing({ captcha });
+      for (const action of ['contact', 'booking', 'resource_enquiry'] as const) {
+        const result = await guardAction(action, { userId: 'u1' }, { config, headers: vercelHeaders });
+        expect(result.status).not.toBe('allowed');
+        expect(result).not.toHaveProperty('permit');
+      }
+    }
+  });
+
   it('refuses public submissions without a gate key (the database would refuse the write), but not auth actions', async () => {
     const { config, consume, verify } = enforcing({ gate: false });
     for (const action of ['contact', 'booking', 'resource_enquiry'] as const) {
@@ -108,7 +149,7 @@ describe('guardAction', () => {
     }
     expect(consume).not.toHaveBeenCalled();
     expect(verify).not.toHaveBeenCalled();
-    expect((await guardAction('sign_in', { email: 'a@example.com' }, { config, headers: vercelHeaders })).status).toBe('allowed');
+    expect((await guardAction('sign_in', { email: 'a@example.com', captchaToken: 't' }, { config, headers: vercelHeaders })).status).toBe('allowed');
   });
 
   it('refuses rather than skipping a limit when the identity is missing', async () => {
@@ -131,38 +172,126 @@ describe('guardAction', () => {
 });
 
 describe('buildAbuseConfig', () => {
+  // Made-up values in the shape of real ones.
   const full = {
+    NODE_ENV: 'production',
     UPSTASH_REDIS_REST_URL: 'https://db.upstash.io',
     UPSTASH_REDIS_REST_TOKEN: 'token',
-    RATE_LIMIT_KEY_SECRET: 'r'.repeat(32),
-    TURNSTILE_SECRET_KEY: 'secret',
+    RATE_LIMIT_KEY_SECRET: 'k'.repeat(32),
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: '0x4AAAAAAASITEKEYexample1',
+    TURNSTILE_SECRET_KEY: '0x4AAAAAAASECRETexampleexample12345',
     TURNSTILE_ALLOWED_HOSTNAMES: 'futurepathstudio.com, www.futurepathstudio.com',
   };
-  it('uses the development limiter only for NODE_ENV=development with nothing configured', () => {
+  const TEST_SITE_KEY = '1x00000000000000000000AA';
+  const TEST_SECRET = '1x0000000000000000000000000000000AA';
+  const local = {
+    ...full,
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: TEST_SITE_KEY,
+    TURNSTILE_SECRET_KEY: TEST_SECRET,
+    TURNSTILE_ALLOWED_HOSTNAMES: 'localhost',
+    TURNSTILE_ALLOW_TEST_KEYS: 'true',
+    NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:54321',
+  };
+  const problems = (env: Record<string, string | undefined>, built?: Parameters<typeof buildAbuseConfig>[2]) => {
+    const config = buildAbuseConfig(env, fetch, built);
+    return config.mode === 'misconfigured' ? config.problems.join('; ') : config.mode;
+  };
+
+  it('uses the development limiter only for NODE_ENV=development with nothing configured, and never on Vercel', () => {
     expect(buildAbuseConfig({ NODE_ENV: 'development' }).mode).toBe('development');
     expect(buildAbuseConfig({ NODE_ENV: 'production' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ NODE_ENV: 'test' }).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({}).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({ NODE_ENV: 'development', VERCEL_ENV: 'preview' }).mode).toBe('misconfigured');
+    expect(buildAbuseConfig({ NODE_ENV: 'production', TURNSTILE_ALLOW_TEST_KEYS: 'true' }).mode).toBe('misconfigured');
   });
-  it('treats a partial configuration as misconfigured, even in development, and names only the missing variables', () => {
-    const config = buildAbuseConfig({ NODE_ENV: 'development', UPSTASH_REDIS_REST_URL: 'https://db.upstash.io' });
-    expect(config).toEqual({ mode: 'misconfigured', problems: expect.arrayContaining(['UPSTASH_REDIS_REST_TOKEN missing']) });
-    expect(JSON.stringify(config)).not.toContain('db.upstash.io');
-  });
-  it('rejects a non-https store URL, a short key secret, and a Turnstile test secret on any Vercel deployment', () => {
-    expect(buildAbuseConfig({ ...full, UPSTASH_REDIS_REST_URL: 'http://db.upstash.io' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, RATE_LIMIT_KEY_SECRET: 'short' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'production' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', VERCEL: '1' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, NEXT_PUBLIC_TURNSTILE_SITE_KEY: '1x00000000000000000000AA', VERCEL_ENV: 'preview' }).mode).toBe('misconfigured');
-    expect(buildAbuseConfig({ ...full, NEXT_PUBLIC_TURNSTILE_SITE_KEY: '3x00000000000000000000FF', VERCEL: '1' }).mode).toBe('misconfigured');
-    // Local development and CI against the local stack may use the test keys.
-    expect(buildAbuseConfig({ ...full, TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', NEXT_PUBLIC_TURNSTILE_SITE_KEY: '1x00000000000000000000AA' }).mode).toBe('enforcing');
-  });
-  it('enforces with a complete configuration; the gate key may be absent (public submissions are then refused) but must be valid when set', () => {
-    expect(buildAbuseConfig({ ...full, NODE_ENV: 'production', VERCEL: '1' })).toMatchObject({ mode: 'enforcing', onVercel: true, gate: null });
+
+  it('enforces with a complete real configuration; the gate key may be absent (public submissions are then refused) but must be valid when set', () => {
+    expect(buildAbuseConfig({ ...full, VERCEL: '1', VERCEL_ENV: 'preview' })).toMatchObject({ mode: 'enforcing', onVercel: true, gate: null, testKeys: false });
+    expect(buildAbuseConfig(full).mode).toBe('enforcing');
     expect(buildAbuseConfig({ ...full, SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: 'abc' }).mode).toBe('misconfigured');
     expect(buildAbuseConfig({ ...full, SUBMISSION_GATE_KEY_ID: 'k1', SUBMISSION_GATE_KEY: GATE_HEX })).toMatchObject({ mode: 'enforcing', gate: { keyId: 'k1' } });
+  });
+
+  it('refuses when any one variable is missing, empty or only whitespace, even in development, naming it without its value', () => {
+    for (const name of Object.keys(full).filter((key) => key !== 'NODE_ENV')) {
+      for (const missing of [undefined, '', '  \t']) {
+        for (const NODE_ENV of ['production', 'development']) expect(problems({ ...full, NODE_ENV, [name]: missing })).toBe(`${name} missing`);
+      }
+    }
+  });
+
+  it('rejects invalid values, and never repeats a value in the reported problems', () => {
+    const cases: [Partial<typeof full>, string][] = [
+      [{ UPSTASH_REDIS_REST_URL: 'http://db.upstash.io' }, 'UPSTASH_REDIS_REST_URL must use https'],
+      [{ UPSTASH_REDIS_REST_URL: 'not-a-url' }, 'UPSTASH_REDIS_REST_URL invalid'],
+      [{ RATE_LIMIT_KEY_SECRET: 'k9k9k9' }, 'RATE_LIMIT_KEY_SECRET too short'],
+      [{ TURNSTILE_SECRET_KEY: 'truncated' }, 'TURNSTILE_SECRET_KEY invalid'],
+      [{ TURNSTILE_SECRET_KEY: '"0x4AAAAAAASECRETexampleexample12345"' }, 'TURNSTILE_SECRET_KEY invalid'],
+      [{ NEXT_PUBLIC_TURNSTILE_SITE_KEY: 'truncated' }, 'NEXT_PUBLIC_TURNSTILE_SITE_KEY invalid'],
+      [{ TURNSTILE_SECRET_KEY: full.NEXT_PUBLIC_TURNSTILE_SITE_KEY }, 'TURNSTILE_SECRET_KEY is the sitekey'],
+    ];
+    for (const [change, expected] of cases) {
+      const reported = problems({ ...full, ...change });
+      expect(reported).toBe(expected);
+      for (const value of Object.values(change)) expect(reported).not.toContain(value);
+    }
+    for (const hostnames of ['*.vercel.app', 'https://futurepathstudio.com', 'localhost:3000', ',', 'a.com, b.com/path']) {
+      expect(problems({ ...full, TURNSTILE_ALLOWED_HOSTNAMES: hostnames })).toMatch(/^TURNSTILE_ALLOWED_HOSTNAMES invalid/);
+    }
+  });
+
+  it('checks the sitekey compiled into the build, and refuses a different one at runtime', () => {
+    const runtimeAbsent = { ...full, NEXT_PUBLIC_TURNSTILE_SITE_KEY: undefined };
+    expect(problems(runtimeAbsent, { siteKey: full.NEXT_PUBLIC_TURNSTILE_SITE_KEY })).toBe('enforcing');
+    expect(problems(full, { siteKey: '0x4AAAAAAAANOTHERexample1' })).toMatch(/differs between build and runtime/);
+    // A test key baked into the browser bundle is caught even if the runtime value is real or hidden.
+    expect(problems(full, { siteKey: TEST_SITE_KEY })).toMatch(/mix a test key/);
+    expect(problems(runtimeAbsent, { siteKey: TEST_SITE_KEY })).toMatch(/mix a test key/);
+  });
+
+  describe('Cloudflare test keys', () => {
+    it('are refused by default: no Vercel variable is needed to refuse them', () => {
+      const { TURNSTILE_ALLOW_TEST_KEYS: _omitted, ...noOptIn } = local;
+      expect(_omitted).toBe('true');
+      for (const NODE_ENV of ['production', 'development', 'test']) expect(problems({ ...noOptIn, NODE_ENV })).toBe('Turnstile test keys need TURNSTILE_ALLOW_TEST_KEYS (local or CI only)');
+      for (const optIn of ['', '1', 'TRUE', 'yes', 'false']) expect(problems({ ...local, TURNSTILE_ALLOW_TEST_KEYS: optIn })).toMatch(/need TURNSTILE_ALLOW_TEST_KEYS/);
+    });
+
+    it('work with the explicit opt-in on this machine, including a production build', () => {
+      for (const NODE_ENV of ['production', 'development', 'test']) expect(buildAbuseConfig({ ...local, NODE_ENV })).toMatchObject({ mode: 'enforcing', testKeys: true });
+      expect(problems({ ...local, TURNSTILE_ALLOWED_HOSTNAMES: 'localhost,127.0.0.1', NEXT_PUBLIC_SUPABASE_URL: undefined })).toBe('enforcing');
+    });
+
+    it('are refused on Vercel even with the opt-in, whichever system variable is visible', () => {
+      for (const name of ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_URL', 'VERCEL_REGION', 'VERCEL_DEPLOYMENT_ID']) {
+        expect(problems({ ...local, [name]: name === 'VERCEL' ? '1' : 'preview' })).toBe('Turnstile test keys on a Vercel deployment');
+      }
+      expect(problems({ ...local, VERCEL: '1', VERCEL_ENV: 'production' })).toMatch(/on a Vercel deployment/);
+    });
+
+    it('are refused with an ordinary deployment configuration, even with the opt-in on and the Vercel variables hidden', () => {
+      expect(problems({ ...local, TURNSTILE_ALLOWED_HOSTNAMES: 'dev.futurepathstudio.com' })).toMatch(/localhost only/);
+      expect(problems({ ...local, TURNSTILE_ALLOWED_HOSTNAMES: 'localhost,dev.futurepathstudio.com' })).toMatch(/localhost only/);
+      expect(problems({ ...local, NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co' })).toMatch(/local NEXT_PUBLIC_SUPABASE_URL/);
+      expect(problems({ ...local, NEXT_PUBLIC_SUPABASE_URL: 'https://localhost.evil.example' })).toMatch(/local NEXT_PUBLIC_SUPABASE_URL/);
+      expect(problems(local, { supabaseUrl: 'https://project.supabase.co' })).toMatch(/local NEXT_PUBLIC_SUPABASE_URL/);
+    });
+
+    it('are never mixed with real keys, opt-in or not', () => {
+      for (const base of [local, full]) {
+        expect(problems({ ...base, NEXT_PUBLIC_TURNSTILE_SITE_KEY: TEST_SITE_KEY, TURNSTILE_SECRET_KEY: full.TURNSTILE_SECRET_KEY })).toMatch(/mix a test key with a real key/);
+        expect(problems({ ...base, NEXT_PUBLIC_TURNSTILE_SITE_KEY: full.NEXT_PUBLIC_TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY: TEST_SECRET })).toMatch(/mix a test key with a real key/);
+      }
+    });
+
+    it('opt-in does not loosen anything for real keys', async () => {
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ success: true, hostname: 'example.com' })));
+      const config = buildAbuseConfig({ ...full, TURNSTILE_ALLOW_TEST_KEYS: 'true' }, fetchImpl as typeof fetch);
+      expect(config).toMatchObject({ mode: 'enforcing', testKeys: false });
+      const result = config.mode === 'enforcing' ? await config.captcha.verify({ token: 't', action: 'contact', remoteIp: null }) : null;
+      expect(result?.status).toBe('rejected');
+    });
   });
 });
 

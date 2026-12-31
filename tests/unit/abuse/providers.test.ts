@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { clientIp } from '@/features/abuse/clientIp';
 import { rateLimitKey } from '@/features/abuse/keys';
 import { createMemoryRateLimiter } from '@/features/abuse/memoryLimiter';
-import { createTurnstileVerifier, isTurnstileTestSecret, isTurnstileTestSiteKey } from '@/features/abuse/turnstile';
+import { createTurnstileVerifier, isTurnstileTestKey } from '@/features/abuse/turnstile';
 import { createUpstashRateLimiter } from '@/features/abuse/upstash';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -109,14 +109,16 @@ describe('Turnstile verifier', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
-  it('accepts the test-key response shape only with a Cloudflare test secret', async () => {
+  it('recognises test keys, and accepts their response shape only when the configuration allows it', async () => {
     const testShape = async () => json({ success: true, hostname: 'example.com', 'error-codes': [] });
-    expect(isTurnstileTestSecret('1x0000000000000000000000000000000AA')).toBe(true);
-    for (const key of ['1x00000000000000000000AA', '2x00000000000000000000AB', '1x00000000000000000000BB', '3x00000000000000000000FF']) expect(isTurnstileTestSiteKey(key)).toBe(true);
-    expect(isTurnstileTestSiteKey('0x4AAAAAAABkMYinukE8nzY')).toBe(false);
-    let v = createTurnstileVerifier({ ...options, secret: '1x0000000000000000000000000000000AA', fetchImpl: testShape });
+    const sitekeys = ['1x00000000000000000000AA', '2x00000000000000000000AB', '1x00000000000000000000BB', '2x00000000000000000000BB', '3x00000000000000000000FF'];
+    const secrets = ['1', '2', '3'].map((n) => `${n}x0000000000000000000000000000000AA`);
+    for (const key of [...sitekeys, ...secrets, '1x000000000000000000000000AA']) expect(isTurnstileTestKey(key)).toBe(true);
+    expect(isTurnstileTestKey('0x4AAAAAAABkMYinukE8nzY')).toBe(false);
+    let v = createTurnstileVerifier({ ...options, secret: secrets[0], acceptTestResponses: true, fetchImpl: testShape });
     expect(await v.verify({ token: 'XXXX.DUMMY.TOKEN.XXXX', action: 'contact', remoteIp: null })).toEqual({ status: 'passed' });
-    v = createTurnstileVerifier({ ...options, fetchImpl: testShape });
+    // A test secret alone is not enough.
+    v = createTurnstileVerifier({ ...options, secret: secrets[0], fetchImpl: testShape });
     expect((await v.verify({ token: 't', action: 'contact', remoteIp: null })).status).toBe('rejected');
   });
 

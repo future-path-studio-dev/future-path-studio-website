@@ -1,6 +1,6 @@
 # Provider configuration: Turnstile, Upstash, Supabase Auth protection and SMTP
 
-**Status: revised 29 December 2026 (Binaya).** Development providers are approved with a **$0 budget**. No account, widget, database, DNS record, key or dashboard setting has been created or changed by this work. Steps marked **(owner)** are done by a project account owner; values are typed directly into the provider or Vercel, never into chat, tickets or files.
+**Status: revised 31 December 2026 (Binaya): test keys refused by default (§0.1), complete configuration required (§2), CAPTCHA token required on auth forms (§4).** Development providers are approved with a **$0 budget**. No account, widget, database, DNS record, key or dashboard setting has been created or changed by this work. Steps marked **(owner)** are done by a project account owner; values are typed directly into the provider or Vercel, never into chat, tickets or files.
 
 Related: `PUBLIC_SUBMISSION_SECURITY.md` (database gate), `S1_S2_IMPLEMENTATION_PLAN.md` (design), `CONTENT_SECURITY_POLICY.md` (CSP branch).
 
@@ -15,7 +15,19 @@ The hosted dev Supabase project is **shared** by every Vercel Preview and the de
 | Other Preview deployments (feature branches) | real dev widget; their `*.vercel.app` hostnames are not on the widget, so the widget fails and protected forms are refused (fail closed) | hosted dev | Vercel-authenticated team members |
 | Production | separate production widget (later, separate approval) | production (out of scope) | public |
 
-Enforced in code (R13): on any Vercel deployment a Cloudflare test secret or test sitekey makes the configuration `misconfigured`, so every protected action is refused instead of "passing".
+### 0.1 Test keys: refused unless explicitly allowed on this machine
+
+Enforced in code (R13, `features/abuse/config.ts`). A Cloudflare test sitekey or test secret makes the configuration `misconfigured`, so every protected action is refused, unless **all** of these hold:
+
+1. `TURNSTILE_ALLOW_TEST_KEYS` is exactly `true`.
+2. The sitekey **and** the secret are both test keys. One test key and one real key is always refused.
+3. Every `TURNSTILE_ALLOWED_HOSTNAMES` entry is `localhost` or `127.0.0.1`.
+4. `NEXT_PUBLIC_SUPABASE_URL`, if set, points to `localhost` or `127.0.0.1`.
+5. No Vercel system variable is present (`VERCEL`, `VERCEL_ENV`, `VERCEL_TARGET_ENV`, `VERCEL_URL`, `VERCEL_REGION`, `VERCEL_DEPLOYMENT_ID`).
+
+The same rules apply to `next dev`, `next start` and CI, so a production build can still be tested locally. The opt-in is not a bypass: rate limits, token checks and the database gate all still run, and it changes nothing for real keys. All five rules read server configuration only, never a request header or hostname.
+
+**Limits of deployment detection.** The app cannot reliably tell where it is running. Vercel exposes its system variables only if the project setting allows it, and other hosts have none that we check. Rule 5 is therefore an extra; rules 1–4 are the control, and they do not depend on the platform. What remains: someone who deploys with test keys, the opt-in, `localhost` as the only hostname **and** a local or missing Supabase URL would be accepted. Such a deployment has no hosted database behind it, so there is nothing for it to write to.
 
 ## 1. Environment variables (Vercel)
 
@@ -25,7 +37,7 @@ Vercel → Project → Settings → Environment Variables. Variable **types**: *
 |---|---|---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | Config | Preview (all branches) | Supabase dev → Settings → API | Existing. Dev project only |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Config | Preview | Supabase dev → API keys | Existing; public by design |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Config | Preview | Cloudflare dev widget sitekey | Real dev sitekey (not a test key). Also turns on the Turnstile origin in the CSP (build time) |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Config | Preview | Cloudflare dev widget sitekey | **Required.** Real dev sitekey (not a test key). Fixed at build time: redeploy with a new build after changing it. Also turns on the Turnstile origin in the CSP (build time) |
 | `TURNSTILE_SECRET_KEY` | **Secret** | Preview, branch `develop` | Cloudflare dev widget secret | Same secret is entered in Supabase Auth CAPTCHA |
 | `TURNSTILE_ALLOWED_HOSTNAMES` | Config | Preview, branch `develop` | the `develop` branch hostname | Exact hostname(s), comma-separated |
 | `UPSTASH_REDIS_REST_URL` | Config | Preview, branch `develop` | Upstash → database → REST | `https://` |
@@ -33,7 +45,8 @@ Vercel → Project → Settings → Environment Variables. Variable **types**: *
 | `RATE_LIMIT_KEY_SECRET` | **Secret** | Preview, branch `develop` | `openssl rand -hex 32` on your own machine | ≥ 32 characters |
 | `SUBMISSION_GATE_KEY_ID` | Config | Preview, branch `develop` | e.g. `dev1` | only after the gate migration is applied |
 | `SUBMISSION_GATE_KEY` | **Secret** | Preview, branch `develop` | `SELECT private.create_submission_gate_key('dev1');` (shown once) | only after the gate migration is applied |
-| `VERCEL`, `VERCEL_ENV` | set by Vercel | — | — | never set by hand |
+| `TURNSTILE_ALLOW_TEST_KEYS` | — | **never on Vercel** | — | Local and CI only (§0.1) |
+| `VERCEL`, `VERCEL_ENV` | set by Vercel | — | — | Never set by hand. Keep "Automatically expose System Environment Variables" on: visitor IPs for rate limits are only trusted when `VERCEL=1`; without it all visitors share one limit |
 
 **Restricting sensitive values to trusted deployments.**
 - Scope every Secret to **Preview → branch `develop`** only. Feature-branch Previews then lack them and refuse protected actions (fail closed), so code that is not yet merged never handles real provider credentials.
@@ -41,7 +54,7 @@ Vercel → Project → Settings → Environment Variables. Variable **types**: *
 - Do **not** add them to *Production* (out of scope).
 - Keep **Deployment Protection → Standard Protection with Vercel Authentication** on (free on all plans; covers every Preview, branch and generated URL). Preview deployments are then not public. Hobby allows one external user per account, so team members need to be members of the Vercel team/project.
 
-**Never set:** a Supabase service-role or secret key, any production key, or a Cloudflare test key on Vercel.
+**Never set:** a Supabase service-role or secret key, any production key, or a Cloudflare test key or `TURNSTILE_ALLOW_TEST_KEYS` on Vercel.
 
 ## 2. Modes and environment boundaries
 
@@ -50,12 +63,30 @@ The mode is decided at start-up (`features/abuse/config.ts`) and logged once, by
 | Environment | Mode | Rate limiting | CAPTCHA | Gate key |
 |---|---|---|---|---|
 | Local `next dev`, nothing set | `development` (in-memory, not distributed; logged) | in-memory | none | optional |
-| Local / CI with test keys and a fake or real Upstash | `enforcing` | Upstash or local fake | test keys | local key |
+| Local / CI with test keys, `TURNSTILE_ALLOW_TEST_KEYS=true` and a fake or real Upstash | `enforcing` | Upstash or local fake | test keys | local key |
 | Preview, branch `develop` | `enforcing` | Upstash dev database | real dev widget | dev key |
 | Other Previews | `misconfigured` (Secrets absent) → protected actions refused | — | — | — |
 | Production | out of scope | | | |
 
-Any partial configuration, or a test key on Vercel, is `misconfigured` and fails closed. There is no "off" switch.
+Any partial configuration is `misconfigured` and fails closed, in `next dev` too. There is no "off" switch.
+
+| Configuration | Result |
+|---|---|
+| Everything set, real keys | `enforcing` |
+| Nothing set, `next dev`, no Vercel variable | `development` |
+| Nothing set, any production build or Vercel | refused |
+| Any one of the six variables missing, empty or only spaces | refused |
+| Invalid value: non-HTTPS Upstash URL, key secret under 32 characters, truncated or quoted Turnstile key, sitekey used as the secret, hostname with a scheme, port or wildcard | refused |
+| Runtime sitekey different from the one in the build | refused |
+| Test keys without the opt-in, on Vercel, with a non-local hostname or with a hosted Supabase URL | refused |
+| One test key and one real key | refused |
+| Both test keys, opt-in, all local | `enforcing` with test keys (warning logged) |
+| Gate key missing | auth forms work; contact, booking and resource enquiry refused |
+| Gate key invalid | refused |
+
+The six variables are `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `TURNSTILE_ALLOWED_HOSTNAMES`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `RATE_LIMIT_KEY_SECRET`. The app cannot check that a real-looking key is genuine or belongs to the right widget. A wrong secret shows up as `invalid-input-secret` in the log on the first contact submission, which is refused.
+
+**Build time and runtime.** Browsers use the sitekey compiled into the build, so that is the one checked. If the build had no sitekey but the runtime does, the server cannot see the difference: the page then shows that the security check is not available, and submissions are refused because they carry no token.
 
 ## 3. Provider set-up
 
@@ -91,6 +122,10 @@ The `/auth/v1` endpoints accept direct requests with the public publishable key,
 3. Only then: Supabase → Authentication → Bot and Abuse Protection → **Enable CAPTCHA** → provider Turnstile → paste the dev widget secret.
 4. Re-test the three forms (each must still succeed) and confirm a direct `POST /auth/v1/signup` without `captcha_token` is refused ("captcha protection").
 5. Rollback: turn CAPTCHA **off** in the dashboard (immediate).
+
+**What the app checks, and what it cannot.** When enforcing, login, registration and forgot-password refuse a missing, empty, malformed or oversized token before calling Supabase, and forward an accepted one exactly once. That is a check of the token's shape only: **a non-empty token is not proof that the CAPTCHA was solved.** Only Supabase verifies it, and only while CAPTCHA is on in the dashboard. Until step 3, a caller who posts any made-up token passes the app's check, and only the rate limits apply. The app has no way to read that dashboard setting, so step 4 is the evidence that it is on.
+
+Email confirmation and the final step of a password reset ask for no CAPTCHA: they are bound to a single-use emailed token.
 
 The app never verifies auth tokens itself (single use: a second verification fails with `timeout-or-duplicate`); only contact, booking and resource enquiry are verified by the app, each with its own fresh token.
 
@@ -158,7 +193,7 @@ Each refused flood request also costs one check (3 commands): about **165,000 fl
 | Token missing, expired or already used | `captcha_failed` | "Please complete the verification and try again." | Nothing written; widget resets |
 | Too many attempts | `rate_limited` | "Too many attempts. Please wait a few minutes and try again." | Nothing written |
 | Gate key missing / wrong | guard `unavailable`, or database `42501` | "We can't accept the form right now…" | Nothing written |
-| Supabase CAPTCHA on but widget failed to load | Supabase `captcha_failed` | "Please complete the verification…" | — |
+| Widget failed to load, so no token | guard `captcha_failed` (Supabase not called); notice shown in the form | "Please complete the verification…" | — |
 
 Recovery is automatic when the provider returns. A Vercel rollback to a build without S1/S2 does **not** reopen public submissions (the database gate stays); it would remove the app-level limits on auth forms, which Supabase CAPTCHA and Supabase limits still cover. Any such rollback is a recorded operator decision.
 
@@ -170,7 +205,7 @@ Already implemented (`components/auth/ProtectionNotice.tsx`, `components/contact
 - Field values are kept on every refusal; focus is not stolen; the submit button stays operable.
 - The widget is placed before the submit button, sized `flexible` (fits 320 px), uses Cloudflare's accessible managed challenge, resets automatically after an error or expiry.
 - No message says whether an account exists or which check failed beyond "verification" or "too many attempts".
-- Without `NEXT_PUBLIC_TURNSTILE_SITE_KEY` the widget renders nothing (development only; production is then `misconfigured` and refuses, clearly).
+- If the widget cannot load, or a production build has no sitekey, the form says before submission that it cannot be sent and gives the contact email. In `next dev` without a sitekey nothing is shown.
 
 ## 8. Safe logging and monitoring
 

@@ -7,6 +7,7 @@ import { clientIp, UNKNOWN_IP } from "./clientIp";
 import { getAbuseConfig, type AbuseConfig } from "./config";
 import { rateLimitKey } from "./keys";
 import { ACTION_POLICIES } from "./policy";
+import { readCaptchaToken } from "./turnstile";
 import type { GuardResult, ProtectedAction } from "./types";
 
 // One call per protected Server Action, after input validation and before any
@@ -15,7 +16,10 @@ import type { GuardResult, ProtectedAction } from "./types";
 //   1. rate limits (every scope of the action; cheap, so floods of bad
 //      CAPTCHA tokens are rejected first);
 //   2. CAPTCHA: verified here ("app"), or passed on for Supabase to verify
-//      ("supabase");
+//      ("supabase"). For "supabase" only the token's presence and shape are
+//      checked here: a missing or malformed token is refused, but a well-formed
+//      one proves nothing until Supabase verifies it. That needs CAPTCHA turned
+//      on in the Supabase project (docs/PROVIDER_CONFIGURATION.md §4.1);
 //   3. for public submissions, a single-use permit for the database gate. The
 //      gate key is REQUIRED for them: without it the database (which enforces
 //      the gate) would refuse the write anyway, so refuse here, clearly.
@@ -58,11 +62,11 @@ export async function guardAction(
     if (result.status === "rejected") return { status: "captcha_failed" };
     if (result.status !== "passed") return { status: "unavailable" };
   } else if (policy.captcha === "supabase") {
-    const token = input.captchaToken;
-    if (typeof token === "string" && token.length > 0) {
-      if (token.length > 2048) return { status: "captcha_failed" };
-      captchaToken = token;
-    }
+    const shape = readCaptchaToken(input.captchaToken);
+    // Only local development mode (config.captcha === null) has no widget, so
+    // only there may the token be absent.
+    if (shape.status === "malformed" || (shape.status === "missing" && config.captcha)) return { status: "captcha_failed" };
+    if (shape.status === "ok") captchaToken = shape.token;
   }
 
   const permit = policy.gate && config.gate ? createSubmissionPermit(config.gate, action as GateAction) : null;

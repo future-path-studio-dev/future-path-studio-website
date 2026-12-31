@@ -9,7 +9,7 @@
   - `features/abuse/` (guard, Turnstile verifier, Upstash REST limiter, trusted IP, HMAC keys, config);
   - `components/security/TurnstileField.tsx`;
   - `components/auth/ProtectionNotice.tsx`;
-  - `tests/unit/abuse/` (42 tests).
+  - `tests/unit/abuse/` (72 tests).
 - **Deviation from this plan:** the limiter uses the Upstash REST API directly (fixed window, atomic `/multi-exec`), not the `@upstash/ratelimit` SDK. That avoids a new dependency and the SDK's allow-on-timeout default.
 
 Prepared 28 December 2026 by Binaya. Provider facts were checked against the official documentation on that date; links are in §9. Re-check prices and limits before approval.
@@ -189,7 +189,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
   - `2x0000000000000000000000000000000AA`: always fails;
   - `3x0000000000000000000000000000000AA`: always reports "token already spent".
 - Dummy token: `XXXX.DUMMY.TOKEN.XXXX`.
-- With a test secret, `hostname` is always `example.com`, and there is no `action`. The allow-list check must accept that **only** when the test secret is configured.
+- With a test secret, `hostname` is always `example.com`, and there is no `action`. The allow-list check accepts that **only** when the test-key rules are met (`PROVIDER_CONFIGURATION.md` §0.1).
 
 **Local integration:**
 - A local Redis behind an Upstash-compatible REST proxy (for example `serverless-redis-http`) in the disposable stack.
@@ -202,7 +202,7 @@ The rate limit runs before CAPTCHA so a flood of bad tokens is cheap to reject.
 - `turnstile.reset()` after a submit.
 
 **Hosted dev (after approval):**
-- Turnstile **test secret** in the dev Supabase project first, then the real secret.
+- The real dev widget's secret only; never a test secret in a hosted project (`PROVIDER_CONFIGURATION.md` §0.1 and §4.1).
 - Check the full auth smoke test (hosted checklist) with CAPTCHA on.
 
 ## 7. Deployment order

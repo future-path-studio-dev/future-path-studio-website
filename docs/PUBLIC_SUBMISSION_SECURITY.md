@@ -131,7 +131,9 @@ Reviewed: the v1 proof of concept (SQL and TypeScript), every path that can inse
 | R10 | Upstash limiter used `PEXPIRE … NX` (Redis 7), not documented by Upstash; if unsupported, the whole transaction is discarded and **every** protected action is refused | Medium (availability) | `SET key 0 PX <window> NX` + `INCR` + `PTTL` (Redis ≥ 2.6.12) | `providers.test.ts` |
 | R11 | Supabase Auth endpoints are callable directly with the publishable key: app-level CAPTCHA/limits on login, registration and recovery are bypassable | High (if Supabase CAPTCHA stays off) | Supabase-native CAPTCHA mandatory before launch (§6); the app passes the token on and **never** verifies it (Turnstile tokens are single use) | `guard.test.ts` "passes the token on… without verifying"; hosted smoke check in §8 |
 | R12 | Resource enquiry subject and message not bound: the trigger fills them only when empty, so a direct insert after consuming a valid resource gate could store custom text (found 29 December 2026, before approval) | Low | The resource branch of the INSERT policy requires exactly the trigger-derived subject and message (`DATA_CONTRACT.md` §8: the server sends only the slug). Custom text is refused (42501), not silently replaced; the dialog behaviour is unchanged | gate suite §6 (custom message, custom subject, default subject + altered message refused; blank text → defaults accepted once); RLS suites (by-id and widened-grant cases) |
-| R13 | Cloudflare test keys (always pass) were accepted on Vercel Preview, a publicly reachable environment that shares the hosted dev Supabase project | Medium (config) | Any Vercel deployment with a test secret or test sitekey is `misconfigured` and fails closed; test keys only for local development and CI | `guard.test.ts`, `providers.test.ts` |
+| R13 | Cloudflare test keys (always pass) were accepted on Vercel Preview, a publicly reachable environment that shares the hosted dev Supabase project | Medium (config) | Test keys are refused by default and need an explicit local-only opt-in; Vercel always refuses them (`PROVIDER_CONFIGURATION.md` §0.1). Strengthened 31 December 2026: the first fix relied on Vercel's variables being visible | `guard.test.ts`, `providers.test.ts` |
+| R14 | Login, registration and forgot-password accepted a request with **no** CAPTCHA token (found 31 December 2026) | Medium while Supabase CAPTCHA is off | The guard refuses a missing or malformed token before calling Supabase. Only Supabase can tell whether a token is genuine, so R11 still applies | `authCaptcha.test.ts`, `guard.test.ts` |
+| R15 | A missing sitekey was not reported: the server enforced, but the form had no widget and could not work (found 31 December 2026) | Low (availability) | The sitekey is part of the required configuration, checked as built; the form says when the security check is not available | `guard.test.ts` |
 
 **Verified as correct (no change needed):**
 
@@ -199,6 +201,17 @@ Public submissions are not live today: on `develop` every store returns `null` a
 | Integration: real supabase-js → PostgREST 16.8 → PostgreSQL 17.12, real `gatedWrites.ts` | 8/8, including digest agreement and 20-way concurrent replay (1 stored, 19 refused) |
 | Rollback probe | closes, does not reopen; re-apply restores |
 | Unit (Vitest) | see branch report |
+
+**Re-run on 31 December 2026** with the R13–R15 changes (no migration changed; local and disposable only):
+
+| Suite | Result |
+|---|---|
+| `submission_gate`, `rls_policies`, `rls_gap` on PostgreSQL 17.12 | 86, 141 and 97 (hosted) / 95 (legacy); all pass |
+| Direct REST attacks through PostgREST 16.8: single and bulk inserts, missing, forged, tampered, expired and replayed tokens | 19/19 refused or accepted as expected; 20 simultaneous replays stored 1 row |
+| This branch: Vitest, Playwright (Chromium desktop and mobile) | 275, 98 passed |
+| With PR #50, the local CSP checkpoint `1388520` and `develop` `42db2f5` (disposable worktree) | Vitest 281; Playwright 130 in Chromium, 195 in Firefox and WebKit |
+| Same combination, production build over local HTTPS, real Turnstile widget with test keys, fake Auth and Upstash, contact writes to the real gated database (contact store stand-in) | 239/239, including 21 refused or limited configurations and failures |
+| Mutation check of the new configuration and guard rules | 9/9 caught |
 
 ## 10. Remaining limitations
 

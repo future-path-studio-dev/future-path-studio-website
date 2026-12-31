@@ -1,20 +1,23 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CAPTCHA_FIELD } from "@/features/abuse/types";
 
 // Cloudflare Turnstile widget (S1). Renders inside a <form>; Turnstile adds a
 // hidden input named "cf-turnstile-response" that the Server Action reads.
 //
-// - Renders nothing when NEXT_PUBLIC_TURNSTILE_SITE_KEY is not set. The
-//   server then fails closed in production (features/abuse/config.ts), so a
-//   missing widget can never mean an unprotected form.
+// - When NEXT_PUBLIC_TURNSTILE_SITE_KEY is not set: renders nothing in
+//   `next dev`, and says the form cannot be sent in a production build. The
+//   server then fails closed (features/abuse/config.ts), so a missing widget
+//   can never mean an unprotected form.
+// - When the widget cannot load or run, the same notice is shown instead of a
+//   form that silently cannot work. The server refuses the submission anyway.
 // - Tokens are single use: pass the latest action result as `resetSignal`, and
 //   the widget is reset after every submission.
 // - `action` must match CAPTCHA_ACTION_NAMES in features/abuse/policy.ts; the
 //   server checks it.
 // - Loads https://challenges.cloudflare.com/turnstile/v0/api.js and an iframe
-//   from the same origin; a future Content-Security-Policy must allow both.
+//   from the same origin; the Content-Security-Policy must allow both.
 // - Not in Figma: placement and appearance need design review (Shahim).
 
 type TurnstileApi = {
@@ -49,9 +52,10 @@ function loadTurnstile(): Promise<TurnstileApi> {
 }
 
 export default function TurnstileField({ action, resetSignal }: { action: string; resetSignal?: unknown }) {
-  const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+  const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
   const container = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!siteKey || !container.current) return;
@@ -66,10 +70,13 @@ export default function TurnstileField({ action, resetSignal }: { action: string
           "refresh-expired": "auto",
           size: "flexible",
           theme: "light",
+          callback: () => setFailed(false),
+          "error-callback": () => setFailed(true),
+          "unsupported-callback": () => setFailed(true),
         });
       })
       .catch(() => {
-        // The server refuses the submission without a token and tells the visitor.
+        if (!cancelled) setFailed(true);
       });
     return () => {
       cancelled = true;
@@ -82,6 +89,15 @@ export default function TurnstileField({ action, resetSignal }: { action: string
     if (widgetId.current && window.turnstile) window.turnstile.reset(widgetId.current);
   }, [resetSignal]);
 
-  if (!siteKey) return null;
-  return <div ref={container} className="min-h-[65px] w-full" />;
+  if (!siteKey && process.env.NODE_ENV !== "production") return null;
+  return (
+    <div className="w-full">
+      {siteKey ? <div ref={container} className="min-h-[65px] w-full" /> : null}
+      <p role="status" className="text-sm/[22px] text-foreground empty:hidden">
+        {failed || !siteKey
+          ? "The security check is not available, so this form cannot be sent right now. Please refresh the page, or email us at hello@futurepathstudio.com."
+          : null}
+      </p>
+    </div>
+  );
 }

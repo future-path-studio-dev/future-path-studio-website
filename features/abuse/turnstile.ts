@@ -15,20 +15,39 @@ import type { CaptchaResult, CaptchaVerifier } from "./types";
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const MAX_TOKEN_LENGTH = 2048;
 
-/** Cloudflare's published test secrets (always pass / always fail / always "spent"). */
-export function isTurnstileTestSecret(secret: string): boolean {
-  return /^[123]x0{31}AA$/.test(secret);
+/**
+ * Cloudflare's published test sitekeys and test secrets (always pass / always
+ * fail / interactive / "spent"): "1x", "2x" or "3x" and a long run of zeros.
+ * Real keys start with "0x". Deliberately broader than the published list, so
+ * a mistyped test key, or a test secret pasted as the sitekey, counts as one.
+ */
+export function isTurnstileTestKey(key: string): boolean {
+  return /^[1-9]x0{10}/i.test(key);
 }
 
-/** Cloudflare's documented dummy sitekeys (always pass / always fail / interactive). */
-export function isTurnstileTestSiteKey(siteKey: string): boolean {
-  return /^[123]x0{20}[A-F]{2}$/.test(siteKey);
+export type CaptchaTokenShape = { status: "ok"; token: string } | { status: "missing" | "malformed" };
+
+/**
+ * Checks only the shape of a posted token: present, at most 2048 characters,
+ * printable ASCII without spaces. A well-formed token is NOT proof that the
+ * CAPTCHA was solved; only siteverify (called here, or by Supabase) decides that.
+ */
+export function readCaptchaToken(value: unknown): CaptchaTokenShape {
+  if (value === undefined || value === null || value === "") return { status: "missing" };
+  if (typeof value !== "string" || value.length > MAX_TOKEN_LENGTH || !/^[\x21-\x7e]+$/.test(value)) return { status: "malformed" };
+  return { status: "ok", token: value };
 }
 
 type Options = {
   secret: string;
   /** Hostnames the widget may be served on, e.g. ["futurepathstudio.com"]. */
   allowedHostnames: readonly string[];
+  /**
+   * Accept Cloudflare's test response (hostname "example.com", no action).
+   * Set only by config.ts, once the test-key rules there are met; never
+   * inferred from the secret, so a test secret alone cannot pass.
+   */
+  acceptTestResponses?: boolean;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 };
@@ -40,9 +59,7 @@ type SiteverifyResponse = {
   "error-codes"?: unknown;
 };
 
-export function createTurnstileVerifier({ secret, allowedHostnames, timeoutMs = 3000, fetchImpl = fetch }: Options): CaptchaVerifier {
-  const testSecret = isTurnstileTestSecret(secret);
-
+export function createTurnstileVerifier({ secret, allowedHostnames, acceptTestResponses = false, timeoutMs = 3000, fetchImpl = fetch }: Options): CaptchaVerifier {
   async function call(token: string, remoteIp: string | null, idempotencyKey: string): Promise<SiteverifyResponse | null> {
     try {
       const response = await fetchImpl(SITEVERIFY, {
@@ -64,9 +81,10 @@ export function createTurnstileVerifier({ secret, allowedHostnames, timeoutMs = 
   }
 
   return {
-    async verify({ token, action, remoteIp }): Promise<CaptchaResult> {
-      if (token === undefined || token === null || token === "") return { status: "rejected", reason: "missing" };
-      if (typeof token !== "string" || token.length > MAX_TOKEN_LENGTH) return { status: "rejected", reason: "malformed" };
+    async verify({ token: posted, action, remoteIp }): Promise<CaptchaResult> {
+      const shape = readCaptchaToken(posted);
+      if (shape.status !== "ok") return { status: "rejected", reason: shape.status };
+      const { token } = shape;
 
       const idempotencyKey = randomUUID();
       let result = await call(token, remoteIp, idempotencyKey);
@@ -88,9 +106,8 @@ export function createTurnstileVerifier({ secret, allowedHostnames, timeoutMs = 
         return { status: "rejected", reason: "invalid" };
       }
 
-      // Test secrets answer with hostname "example.com" and no action; accept
-      // that only when a test secret is configured (never in production).
-      if (testSecret) return { status: "passed" };
+      // Test secrets answer with hostname "example.com" and no action.
+      if (acceptTestResponses) return { status: "passed" };
       if (result.action !== CAPTCHA_ACTION_NAMES[action]) return { status: "rejected", reason: "action_mismatch" };
       if (typeof result.hostname !== "string" || !allowedHostnames.includes(result.hostname.toLowerCase())) {
         return { status: "rejected", reason: "hostname_mismatch" };
