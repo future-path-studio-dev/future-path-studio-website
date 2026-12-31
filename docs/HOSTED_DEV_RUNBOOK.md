@@ -4,7 +4,9 @@
 - Nothing in this runbook has been run against any hosted project.
 - **Target: the development project only (`future-path-studio-dev`). Production is out of scope.** Production needs its own written approval and its own run of this runbook.
 
-Prepared 29 December 2026 by Binaya.
+Prepared 29 December 2026 by Binaya. Revised 31 December 2026: backup (§2), recovery (§8) and CLI commands.
+
+**CLI commands** were checked against the built-in help of Supabase CLI 3.5.0. `--linked` is deprecated and is removed in v4, so every command names its target with `--remote=<dev-ref>`. Without `--remote`, these commands use the **local** database.
 
 **Roles:**
 
@@ -31,29 +33,40 @@ Prepared 29 December 2026 by Binaya.
 1. Work from a clean checkout of `develop` at the merge commit of PR #37. Record the hash.
 2. Run `supabase --version` and record it. Use the version pinned by the team, if any.
 3. Run `supabase projects list` and identify the **dev** project ref by name. Write the ref in the run log as the first characters only (for example `abcd…`).
-4. Link the checkout to that project: `supabase link --project-ref <dev-ref>`.
-5. Then **confirm** the link:
-   - `cat supabase/.temp/project-ref` shows the dev ref;
-   - in the dashboard, Project Settings → General, the name is the dev project.
+4. Do not link the checkout. Pass `--remote=<dev-ref>` to every command, so that the target is always visible.
+5. Then **confirm** the target:
+   - run `supabase db query --read-only --remote=<dev-ref> "SELECT current_database()"`. It prints `Target: project …`, with the project ref and, when the CLI knows it, the name;
+   - in the dashboard, Project Settings → General, the name and ref are the dev project's.
 
-   **Gate 1:** both show the dev project. If either shows production or anything else, stop.
+   **Gate 1:** both show the dev project. If either shows another project, stop. The CLI adds "· production" to every project that is not a Supabase preview branch; that label does not mean the production project.
 6. Never put the database password or keys on the command line where shell history keeps them. Use the CLI prompt or an environment variable set for the session only.
 
 ## 2. Backup and recovery point (before any change)
 
-1. **Plan check.** Point-in-time recovery and downloadable daily backups depend on the Supabase plan. The dashboard owner confirms what is available for dev under Database → Backups, and records it.
-2. **Always take a logical dump to an encrypted, team-only location.** Never commit it to the repository:
-   - `supabase db dump --linked -f dev-schema-<date>.sql` (schema);
-   - `supabase db dump --linked --data-only -f dev-data-<date>.sql` (data; it contains personal data, so handle it accordingly).
-3. **Gate 2:** both dump files exist and are non-empty, and the plan's backup status is recorded.
+1. **Plan check.** Run `supabase backups list --remote=<dev-ref>`, and record the backups listed and whether point-in-time recovery (PITR) is on. If the list is empty and PITR is off, the dump below is the **only** recovery point.
+2. **Always take a logical dump** with `pg_dump` 17 or newer (the server is PostgreSQL 17). `supabase db dump --remote=<dev-ref> --schema public,supabase_migrations` is an alternative only where Docker or Podman is installed; it dumps the schema and, with `--data-only`, the data separately.
+   - **Purpose:** an application-data recovery point for this migration. It is **not** a complete Supabase disaster-recovery backup, and it cannot rebuild the project.
+   - **Scope:** the schemas `public` (tables, rows, policies, privileges, functions) and `supabase_migrations` (migration history):
+     - `pg_dump -h <db-host> -U postgres -d postgres -W -Fc -n public -n supabase_migrations -f app.dump`
+   - **Never export** `auth.users`, `auth.identities` or any other Auth table. The archive must contain no password hashes, identity-provider credentials, sessions, tokens, Vault secrets or API keys. Also not included: Storage, extensions, cluster roles and dashboard settings.
+   - **Evidence:** record row counts, checksums, policies, privileges, functions and triggers (including the two application triggers on `auth.users`, which this archive does not contain) with read-only queries before and after the dump. Both must match.
+   - **Connection:** `PGSSLMODE=verify-full`, with the CA certificate from the dashboard's database settings in `PGSSLROOTCERT`. `-W` asks for the password. Never put it in the command, a file or an environment variable.
+   - **Storage:** write straight into AES-256 encrypted, access-restricted storage outside the repository, never to an unencrypted disk location. `profiles` and `enquiries` contain names, email addresses and messages. Never commit or upload the archive.
+3. **Gate 2:** the archive exists, its table list and checksum are recorded, the plan's backup status is recorded, and an **isolated restore test** has passed:
+   - a disposable local PostgreSQL 17 inside the encrypted storage, with no TCP port and with network access blocked, so that restored data cannot trigger emails or requests;
+   - synthetic `auth.users` rows with only the user IDs that the application tables refer to;
+   - the same schema, policies, privileges, functions, row counts and checksums as hosted dev;
+   - this migration, applied to the restored copy, reports six "already matches" and changes nothing else.
+
+   Never test a restore on a hosted project.
 
 ## 3. Read-only schema preflight
 
-Run each query with `supabase db query --read-only --linked "<SQL>"`, or in the SQL editor with a read-only role. Expected results come from DATA_CONTRACT.md §3, verified locally on 28 December 2026.
+Run each query with `supabase db query --read-only --remote=<dev-ref> "<SQL>"`, or in the SQL editor with a read-only role. Expected results come from DATA_CONTRACT.md §3, verified locally on 28 December 2026.
 
 | # | Check | Command / SQL | Expected |
 |---|---|---|---|
-| P1 | Privilege snapshot | `supabase db query --read-only --linked -f supabase/verification/privilege_snapshot.sql > before.json` | Saved. Compare it with §3 of the contract |
+| P1 | Privilege snapshot | `supabase db query --read-only --remote=<dev-ref> -f supabase/verification/privilege_snapshot.sql > before.json` | Saved. Compare it with §3 of the contract |
 | P2 | Resource columns present (PR #34's manual change) | `SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='public' AND table_name='resources' AND column_name IN ('meta','featured','sections','preview_slot') ORDER BY 1` | 4 rows, types and defaults as in the migration's spec table |
 | P3 | Indexes | `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='public' AND tablename='resources'` | Includes `resources_one_featured_idx` and `resources_published_created_at_idx` with the expected definitions, or they are absent (the migration then creates them) |
 | P4 | Featured count | `SELECT count(*) FROM public.resources WHERE featured` | 0 or 1 |
@@ -65,21 +78,22 @@ Run each query with `supabase db query --read-only --linked "<SQL>"`, or in the 
 
 ## 4. Migration history comparison
 
-1. Run `supabase migration list --linked`.
+1. Run `supabase db query --read-only --remote=<dev-ref> "SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version"` and compare it with the files in `supabase/migrations/`.
 2. **Expected:**
    - `20261127000000` is applied on both local and remote;
    - `20261221000000` is local only;
    - there are no remote-only migrations.
-3. **Gate 4:** if the remote has a migration the repository does not, or `20261127000000` is missing remotely, stop. Someone changed dev outside the repository, and that must be reconciled first.
+3. **Gate 4:** if the remote has a migration the repository does not, or `20261127000000` is missing remotely, stop. Someone changed dev outside the repository, or the checkout is out of date, and that must be resolved first. The CLI may suggest `supabase migration repair`, `supabase db pull` or `--include-all`. Do not run any of them (see §8).
 
 ## 5. Dry run
 
-1. Run `supabase db push --linked --dry-run`.
+1. Run `supabase db push --remote=<dev-ref> --skip-vault --dry-run`.
+   - This applies nothing, but `db push` and `migration list` may create or renew the CLI's temporary login role on the project. A1 must cover that.
 2. **Gate 5:** the plan lists exactly one migration, `20261221000000_reconcile_resource_content_fields.sql`, and nothing else (no seed, no other file).
 
 ## 6. Apply (needs A1)
 
-1. Run `supabase db push --linked`.
+1. Run `supabase db push --remote=<dev-ref> --skip-vault`. Read the target and the file name before confirming.
 2. **Expected notices**, matching the local hosted-like run on 28 December 2026:
    - 4 × "column … already matches";
    - 2 × "index … already matches";
@@ -94,7 +108,7 @@ Run each query with `supabase db query --read-only --linked "<SQL>"`, or in the 
    - **Expected:** identical in all nine sections.
    - The migration grants nothing and creates no policy or function.
 2. Repeat P5. **Expected:** identical counts and an identical resource checksum. The migration never updates rows.
-3. Run `supabase migration list --linked`. `20261221000000` now shows as applied on remote.
+3. Repeat the §4 history query. `20261221000000` is now listed after `20261127000000`.
 4. **Anonymous REST reads,** read-only, with the dev publishable key from the dashboard (do not paste it into logs):
    - `GET /rest/v1/resources?select=slug&is_published=eq.true` returns 200 with the published slugs;
    - `GET /rest/v1/enquiries?select=id` returns 401 or 403;
@@ -105,12 +119,34 @@ Run each query with `supabase db query --read-only --linked "<SQL>"`, or in the 
 
 ## 8. Rollback and recovery
 
+**Principle: preserve existing data.** On hosted dev the four columns (`meta`, `featured`, `sections`, `preview_slot`) and the two indexes existed **before** this migration, and the columns hold live catalogue content. The migration is expected to add only its own row to the migration history. There is therefore nothing to undo in the schema.
+
+**Never, as a rollback:**
+- drop any of the four columns: that would delete catalogue content;
+- drop `resources_one_featured_idx` or `resources_published_created_at_idx`: they were there before;
+- run `supabase migration repair`, edit the history table, or run `supabase/verification/rollback_initial_schema.sql`.
+
+### 8.1 During the migration: transaction rollback (automatic)
+
+The migration runs in one transaction. If any check fails, it raises an exception, PostgreSQL undoes everything, and the CLI records no history row. No recovery step is needed.
+
+1. Record the message and stop.
+2. Confirm that nothing changed: repeat P1, P5 and the §4 history query, and compare them with the results from before.
+3. Investigate on a local restore of the §2 archive. Do not retry until the cause is understood and the approver agrees.
+
+If the connection is lost and the outcome is unknown, use step 2 to find out. The CLI writes the history row separately, so the migration can have committed without being recorded. Running it again is then safe by design (every object "already matches"), but only after step 2 and with the approver's agreement.
+
+### 8.2 After the migration: recovery (manual, separately approved)
+
+Once the migration has committed, it cannot be rolled back. Any later change is a **new** operation with its own review and written approval.
+
 | Situation | Action |
 |---|---|
-| Migration raised an exception | Nothing changed (transactional). Investigate locally with a copy of the hosted schema dump |
-| Migration applied, but the snapshot or checksum differs unexpectedly | Stop all further steps and inform the approver. The migration only adds missing columns or indexes, so the realistic difference is an added index or column. Remove it with a reviewed, written SQL statement (`DROP INDEX IF EXISTS …`, `ALTER TABLE … DROP COLUMN IF EXISTS …`), applied as a new forward migration, never by editing history |
-| Data damaged (not expected: no row is updated) | Restore from the plan's backup or PITR, or restore the affected tables from the §2 data dump, with the dashboard owner |
-| Migration history out of step | `supabase migration repair` only with Regan's review, after recording the before and after `migration list` |
+| The snapshot, row counts or checksum differ from before | Stop all further steps, change nothing and inform the approver. First check whether someone edited the catalogue in the meantime: that is a normal edit and must be kept. Otherwise compare hosted dev with a local restore of the §2 archive to find the exact difference |
+| A schema, policy or privilege correction is needed | Write a **new forward migration** for that one difference. Test it on a local restore, have it reviewed separately (Regan), then apply it with its own approval. It must not remove existing columns, indexes or rows |
+| The migration reports "Added column" or "Created index" on hosted dev | Unexpected: P2 and P3 showed that they exist. Stop and inform the approver. Do not drop anything |
+| Rows are damaged (not expected: the migration updates no row) | Work out the affected rows from a **local** restore of the §2 archive. Correct only those rows with a reviewed statement, keeping any newer edits. Never restore the archive over the hosted database |
+| Migration history does not match the repository | Stop. First find out why, by comparing the §4 history query with the repository. `supabase migration repair` changes only the history table, not the schema, so it can hide a real difference. It is never run automatically or because the CLI suggests it, only as a separately approved step with Regan's review and the history recorded before and after |
 
 ## 9. Seed (separate approval A2)
 
