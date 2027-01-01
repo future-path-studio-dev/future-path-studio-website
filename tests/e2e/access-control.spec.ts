@@ -13,4 +13,19 @@ test.describe('Administrator Access Control', () => {
       })
     ).toHaveCount(0);
   });
+
+  test('direct admin requests redirect unauthenticated users', async ({ request }) => {
+    const response = await request.get('/admin', {
+      maxRedirects: 0,
+    });
+
+    expect(response.status()).toBe(307);
+
+    const location = response.headers().location;
+    expect(location).toBeTruthy();
+
+    expect(
+      new URL(location, 'http://localhost').pathname
+    ).toBe('/login');
+  });
 });
