@@ -4,27 +4,55 @@ import { requireAdmin } from "@/features/auth/session";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import type {
-  AdminEnquiry,
-  AdminConsultationRequest,
+  AdminEnquiryRow,
+  AdminConsultationRow,
+  EnquiryStatus,
+  ConsultationStatus,
+  Page,
+  PageOf,
+  PortalResult,
+  StatusUpdateResult,
 } from "./types";
 
 import {
   isValidRecordId,
   isEnquiryStatus,
   isConsultationStatus,
+  mapAdminEnquiryRow,
+  mapAdminConsultationRow,
 } from "./validation";
 
-async function getAdminClient() {
-  const supabase = await createSupabaseServerClient();
+const UNAVAILABLE = { status: "unavailable" } as const;
 
-  if (!supabase) {
-    throw new Error("Database is unavailable.");
+const ENQUIRY_COLUMNS =
+  "id, user_id, source, resource_slug, resource_title, first_name, last_name, email, subject, message, status, created_at";
+
+const CONSULTATION_COLUMNS =
+  "id, user_id, service_id, first_name, last_name, email, phone, preferred_date, message, status, created_at, services(title)";
+
+function errorCode(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^[a-zA-Z0-9_]{1,40}$/.test(error.code)
+  ) {
+    return error.code;
   }
 
-  return supabase;
+  return "unknown";
 }
 
-function getPageRange(page: number, pageSize: number) {
+function logFailure(area: string, error: unknown): void {
+  console.error(`admin ${area} failed`, errorCode(error));
+}
+
+function getPageRange(input: Page) {
+  if (!input || typeof input !== "object") return null;
+
+  const { page, pageSize } = input;
+
   if (
     !Number.isSafeInteger(page) ||
     page < 1 ||
@@ -32,118 +60,183 @@ function getPageRange(page: number, pageSize: number) {
     pageSize < 1 ||
     pageSize > 100
   ) {
-    throw new Error("Invalid pagination.");
+    return null;
   }
 
   const from = (page - 1) * pageSize;
   const to = from + pageSize - 1;
 
-  if (!Number.isSafeInteger(to)) {
-    throw new Error("Invalid pagination.");
-  }
+  if (!Number.isSafeInteger(to)) return null;
 
   return { from, to };
 }
 
-export async function listAdminEnquiries(
-  page = 1,
-  pageSize = 50
-): Promise<{ items: AdminEnquiry[]; total: number }> {
-  await requireAdmin();
+function mapPage<T>(
+  area: string,
+  data: unknown,
+  count: unknown,
+  mapper: (row: unknown) => T | "invalid"
+): PortalResult<PageOf<T>> {
+  if (
+    !Array.isArray(data) ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < data.length
+  ) {
+    logFailure(area, { code: "invalid_data" });
+    return UNAVAILABLE;
+  }
 
-  const { from, to } = getPageRange(page, pageSize);
-  const supabase = await getAdminClient();
+  const rows: T[] = [];
 
-  const { data, error, count } = await supabase
-    .from("enquiries")
-    .select("*", { count: "exact" })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .range(from, to);
+  for (const row of data) {
+    const mapped = mapper(row);
 
-  if (error || !data || count === null) {
-    throw new Error("Could not load enquiries.");
+    if (mapped === "invalid") {
+      logFailure(area, { code: "invalid_data" });
+      return UNAVAILABLE;
+    }
+
+    rows.push(mapped);
   }
 
   return {
-    items: data as AdminEnquiry[],
-    total: count,
+    status: "ok",
+    data: { rows, total: count },
   };
 }
 
-export async function listAdminConsultations(
-  page = 1,
-  pageSize = 50
-): Promise<{
-  items: AdminConsultationRequest[];
-  total: number;
-}> {
+export async function listEnquiries(
+  page: Page
+): Promise<PortalResult<PageOf<AdminEnquiryRow>>> {
   await requireAdmin();
 
-  const { from, to } = getPageRange(page, pageSize);
-  const supabase = await getAdminClient();
+  const range = getPageRange(page);
+  if (!range) return UNAVAILABLE;
 
-  const { data, error, count } = await supabase
-    .from("consultation_requests")
-    .select("*", { count: "exact" })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .range(from, to);
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return UNAVAILABLE;
 
-  if (error || !data || count === null) {
-    throw new Error("Could not load consultation requests.");
+    const { data, error, count } = await supabase
+      .from("enquiries")
+      .select(ENQUIRY_COLUMNS, { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(range.from, range.to);
+
+    if (error) {
+      logFailure("enquiries", error);
+      return UNAVAILABLE;
+    }
+
+    return mapPage("enquiries", data, count, mapAdminEnquiryRow);
+  } catch (error) {
+    logFailure("enquiries", error);
+    return UNAVAILABLE;
   }
-
-  return {
-    items: data as AdminConsultationRequest[],
-    total: count,
-  };
 }
 
-export async function updateEnquiryStatus(
+export async function listConsultations(
+  page: Page
+): Promise<PortalResult<PageOf<AdminConsultationRow>>> {
+  await requireAdmin();
+
+  const range = getPageRange(page);
+  if (!range) return UNAVAILABLE;
+
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return UNAVAILABLE;
+
+    const { data, error, count } = await supabase
+      .from("consultation_requests")
+      .select(CONSULTATION_COLUMNS, { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(range.from, range.to);
+
+    if (error) {
+      logFailure("consultations", error);
+      return UNAVAILABLE;
+    }
+
+    return mapPage(
+      "consultations",
+      data,
+      count,
+      mapAdminConsultationRow
+    );
+  } catch (error) {
+    logFailure("consultations", error);
+    return UNAVAILABLE;
+  }
+}
+
+async function updateStatus(
+  table: "enquiries" | "consultation_requests",
   id: string,
-  status: unknown
-): Promise<void> {
+  status: EnquiryStatus | ConsultationStatus
+): Promise<StatusUpdateResult> {
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return "unavailable";
+
+    const { data, error } = await supabase
+      .from(table)
+      .update({ status })
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      logFailure(`${table} status update`, error);
+
+      return errorCode(error) === "23514"
+        ? "invalid"
+        : "unavailable";
+    }
+
+    if (data === null) return "not_found";
+
+    if (
+      !data ||
+      !isValidRecordId(data.id) ||
+      data.id.toLowerCase() !== id.toLowerCase()
+    ) {
+      logFailure(`${table} status update`, { code: "invalid_data" });
+      return "unavailable";
+    }
+
+    return "ok";
+  } catch (error) {
+    logFailure(`${table} status update`, error);
+    return "unavailable";
+  }
+}
+
+export async function setEnquiryStatus(
+  id: string,
+  status: EnquiryStatus
+): Promise<StatusUpdateResult> {
   await requireAdmin();
 
   if (!isValidRecordId(id) || !isEnquiryStatus(status)) {
-    throw new Error("Invalid enquiry ID or status.");
+    return "invalid";
   }
 
-  const supabase = await getAdminClient();
-
-  const { data, error } = await supabase
-    .from("enquiries")
-    .update({ status })
-    .eq("id", id)
-    .select("id")
-    .maybeSingle();
-
-  if (error || !data) {
-    throw new Error("Could not update enquiry status.");
-  }
+  return updateStatus("enquiries", id, status);
 }
 
-export async function updateConsultationStatus(
+export async function setConsultationStatus(
   id: string,
-  status: unknown
-): Promise<void> {
+  status: ConsultationStatus
+): Promise<StatusUpdateResult> {
   await requireAdmin();
 
   if (!isValidRecordId(id) || !isConsultationStatus(status)) {
-    throw new Error("Invalid consultation ID or status.");
+    return "invalid";
   }
 
-  const supabase = await getAdminClient();
-
-  const { data, error } = await supabase
-    .from("consultation_requests")
-    .update({ status })
-    .eq("id", id)
-    .select("id")
-    .maybeSingle();
-
-  if (error || !data) {
-    throw new Error("Could not update consultation status.");
-  }
+  return updateStatus("consultation_requests", id, status);
 }
