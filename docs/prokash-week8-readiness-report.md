@@ -1,60 +1,74 @@
-# Week 8 — Backend Readiness Report
+# Week 8 — Partial Hosted Development Verification Report
 
 Project: The Future Path Studio
 Author: Prokash Mollik
 Role: Database and Backend Developer
-Date: 25 December 2026
+Original date: 25 December 2026
+Updated: 2 January 2027
+
+Status: PARTIAL VERIFICATION — FINAL INTEGRATION PENDING
 
 ## 1. Executive Summary
 
-Backend development and local integration testing have been
-completed for the current implementation scope.
+Backend implementation, branch-specific automated testing
+and selected hosted development verification have been
+completed.
 
-Live development database connectivity, administrator
-authentication and administrator read permissions have
-also been verified successfully.
+Successful hosted checks include database connectivity,
+administrator authentication, role resolution, anonymous
+access restrictions and authorised administrator reads.
 
-Final integration, team approval and production readiness
-remain outstanding.
+These results confirm partial hosted development
+verification only. They do not establish full backend
+readiness, production readiness or final acceptance.
 
 ## 2. Development Progress
 
 | Week | Responsibility | Status |
-| --- | --- | --- |
-| 1 | Database schema and initial security policies | Implemented |
+|---|---|---|
+| 1 | Database schema and security policies | Implemented |
 | 2 | Supabase backend integration | Implemented |
 | 3 | Authentication and session integration | Implemented |
-| 4 | Admin backend development | Superseding implementation proposed |
-| 5 | Submission stores and admin database adapters | Submitted for review |
-| 6 | Secure admin client listing and handover | Submitted for review |
+| 4 | Original admin backend | Superseded by later work |
+| 5 | Submission stores and admin adapters | Revisions and integration ongoing |
+| 6 | Admin client listing and handover | Interim; review pending |
 | 7 | Backend integration and security testing | Locally verified |
-| 8 | Hosted development verification and readiness | Partially verified |
+| 8 | Hosted development verification | Partially verified |
 
-Weeks 7 and 8 describe extended integration and readiness
-activities rather than a newly approved project schedule.
+Weeks 7 and 8 describe extended integration activities,
+not a newly approved project schedule.
 
-## 3. Pull Requests
+## 3. Pull Requests and Dependencies
 
-| PR | Description | Last observed status |
-| --- | --- | --- |
+| PR | Description | Status |
+|---|---|---|
 | #17 | Initial database implementation | Merged |
-| #34 | Original admin backend implementation | Supersession proposed |
-| #37 | Database reconciliation and data contract | Awaiting approval |
-| #39 | Secure admin database adapters | CI passed; review pending |
-| #40 | Supabase submission stores | CI passed; review pending |
-| #41 | Secure admin client listing | CI passed; review pending |
-| #42 | Backend handover documentation | CI passed; review pending |
-| #43 | Week 7 integration testing report | CI passed; review pending |
+| #34 | Original admin backend | Superseded; do not merge |
+| #37 | Database reconciliation and shared data contract | Final approval and integration pending |
+| #39 | Secure admin database adapters | Updated and pushed; final review pending |
+| #40 | Submission stores | Gated submission revisions required |
+| #41 | Secure admin client listing | Coordination with Shahim pending |
+| #42 | Interim backend handover report | Revised and pushed; review pending |
+| #43 | Week 7 integration report | Historical local verification evidence |
+| #49 | Shared catalogue resolver | Integration dependency |
+| #52 | Gated public submission security | Integration dependency |
 
-PR #37 is owned by Binaya. Its approval and catalogue
-integration remain team dependencies.
+PR #34 has been superseded by administrator authorisation
+and database reconciliation work. Its migrations and
+authentication changes must not be merged.
+
+PR #39 revision commit: 8bd5e79.
+PR #42 documentation revision: e120873.
+
+PR #49 and PR #52 are owned by Binaya and must be
+coordinated before final submission store integration.
 
 ## 4. Local Integration Testing
 
-The combined local integration branch produced:
+### Historical Week 7 results
 
 | Verification | Result |
-| --- | --- |
+|---|---|
 | Unit tests | 195 passed |
 | Browser tests | 72 passed |
 | Browser tests skipped | 8 |
@@ -63,11 +77,22 @@ The combined local integration branch produced:
 | Production build | Passed |
 | Generated pages | 34 of 34 |
 
-These results apply to the locally combined implementation,
-not to a fully merged or deployed release.
+Browser tests used disabled Supabase configuration.
+These results do not establish live database persistence.
 
-The browser tests used disabled Supabase configuration
-and do not establish live database persistence.
+### Updated PR #39 results
+
+| Verification | Result |
+|---|---|
+| Admin unit tests | 38 of 38 passed |
+| Full project unit tests | 216 of 216 passed |
+| TypeScript | Passed |
+| ESLint for changed admin files | Passed |
+| Production build | Passed |
+| Generated pages | 40 of 40 |
+
+These results apply to the tested feature branch and
+not to the fully integrated backend.
 
 ## 5. Hosted Development Verification
 
@@ -75,122 +100,163 @@ Environment: future-path-studio-dev
 
 Verification date: 25 December 2026
 
-### Public Catalogue
+### Public catalogue
 
 | Check | Result |
-| --- | --- |
+|---|---|
 | Supabase connection | Successful |
 | Published services | 0 |
 | Published resources | 7 |
 
-The published service catalogue requires approved
-integration and seed preparation before live booking
-verification can be completed.
+The static application inventory contains six service
+slugs and seven resource slugs.
 
-### Anonymous Access Restrictions
+Static catalogue inventory must not be confused with
+published hosted database records.
+
+Approved catalogue seeding and shared catalogue
+integration remain incomplete.
+
+### Anonymous access restrictions
 
 | Protected operation | Result |
-| --- | --- |
+|---|---|
 | Read profiles | Denied |
 | Read enquiries | Denied |
 | Read consultation requests | Denied |
 | Read saved resources | Denied |
 | Execute is_admin function | Denied |
 
-All five anonymous access checks returned HTTP 401
-and PostgreSQL error code 42501.
+All five checks returned HTTP 401 and PostgreSQL
+error code 42501.
 
-### Administrator Authentication and Access
+### Administrator authentication and access
 
 | Check | Result |
-| --- | --- |
+|---|---|
 | Website login | Successful |
 | Email confirmation | True |
 | Database is_admin function | True |
-| Protected /admin route | Accessible |
+| Protected admin route | Accessible |
 | Client profiles visible | 2 |
 | Enquiries visible | 2 |
 | Consultation requests visible | 0 |
 
-The read-only queries completed successfully using an
-authenticated administrator account and the publishable key.
+These were read-only checks using an authenticated
+administrator session and the publishable key.
 
-The administrator route currently displays a basic
-administration page. Full dashboard integration is pending.
+The results confirm selected administrator permissions,
+not a complete integrated administrator dashboard.
 
-No business records, roles, database policies or schema
-were modified during these verification checks.
+No business records, database policies, roles or schema
+were modified by these verification queries.
 
-## 6. Password Recovery Issue
+### Earlier database verification
+
+The initial database migration passed 96 hosted checks
+on 6 December 2026, as documented in
+docs/hosted-dev-verification.md.
+
+Those historical results relate to the initial migration
+and do not verify the newer gated submission architecture.
+
+## 6. Account Recovery and SMTP Issue
 
 The website password recovery request returned HTTP 500.
 
-Supabase authentication logs showed SMTP error 550,
-indicating that the configured email provider restricts
-test emails to its authorised recipient.
+Supabase authentication logs reported SMTP error 550,
+indicating the configured email provider restricted
+delivery to an authorised recipient.
 
 Access to the existing development administrator account
 was restored through a separate account recovery procedure.
 
 Successful administrator login was subsequently verified.
 
-The email delivery configuration remains unresolved.
-No shared SMTP configuration was changed.
+The exact recovery mechanism requires confirmation
+before final handover documentation is approved.
+
+No passwords, tokens, email addresses or personal
+account identifiers are included in this report.
+
+SMTP delivery and website password recovery remain
+unresolved. No shared SMTP configuration was changed.
 
 ## 7. Resource Enquiry Security
 
 Commit: 62a990d
-
 Branch: feature/w7-prokash-resource-enquiry-security
 
-The server action now requires authentication before
-processing a resource enquiry.
+The resource enquiry server action requires authentication
+before processing the submission.
 
-Verification:
+Historical verification:
+
 - Six dedicated unit tests passed.
 - Desktop and mobile guest authentication tests passed.
-- Guest submission redirects to login.
+- Unauthenticated requests redirected to login.
 
-The security commit remains separate from PR #40,
-pending team coordination.
+The correction remains pending integration into PR #40.
 
-The final pre-submission login prompt and complete
-catalogue contract alignment remain outstanding.
+## 8. Shared Submission Security Architecture
 
-## 8. Outstanding Tasks
+PR #52 introduces gated public submission writes.
 
-- Obtain approval for pending pull requests.
-- Coordinate inclusion of the resource enquiry security fix.
-- Complete approved data contract alignment.
-- Integrate admin and client portal interfaces.
+PR #40 must integrate with:
+
+- features/submissions/gatedWrites.ts
+- Action-specific submission permits.
+- Approved submission RPC functions.
+- The shared catalogue resolver from PR #49.
+
+Direct database inserts are incompatible with the new
+security architecture.
+
+The submission gate, CAPTCHA provider, rate limiter and
+associated migrations are owned by Binaya.
+
+Final integration must be coordinated with the team
+before the revised public submission system is deployed.
+
+## 9. Outstanding Integration Requirements
+
+- Obtain approval for outstanding pull requests.
+- Coordinate the administrator interface with Shahim.
+- Complete PR #40 integration with PR #49 and PR #52.
+- Incorporate resource enquiry authentication fix 62a990d.
 - Complete approved development catalogue seeding.
+- Resolve SMTP delivery and website password recovery.
+- Verify public submission security.
 - Verify authenticated client-to-client data isolation.
 - Verify live contact, resource and consultation submissions.
-- Verify administrator status updates against test records.
-- Resolve password recovery email delivery.
+- Verify administrator status updates using approved test records.
 - Complete integrated regression and deployment testing.
+- Obtain final team approval and acceptance.
 
-Hosted write tests require approved test records and
-an agreed cleanup procedure.
+Hosted write tests require approved fixtures and an
+agreed cleanup procedure.
 
-## 9. Security and Deployment Boundaries
+## 10. Security and Deployment Boundaries
 
-- Preserve existing row-level security policies.
+- Preserve existing Row Level Security policies.
 - Use session-based administrator authorisation.
-- Keep credentials and secret keys out of source control.
-- Do not apply unapproved database migrations.
+- Keep credentials and personal information out of reports.
+- Do not apply unauthorised database migrations.
 - Do not seed or modify production data.
-- Do not expose actual client information in test reports.
-- Coordinate deployment and final acceptance with the team.
+- Do not merge pull requests without team approval.
+- Coordinate hosted changes and final acceptance.
 
-## 10. Final Assessment
+## 11. Final Assessment
 
-The backend implementation has passed local integration
-testing and selected live development security checks.
+Selected hosted development connectivity, administrator
+authentication and read permissions were verified.
 
-Administrator authentication, role resolution and database
-read access have been verified successfully.
+However, SMTP delivery, public submission security,
+catalogue seeding, authenticated integration testing and
+outstanding pull request reviews remain incomplete.
 
-The project is ready for further team integration and
-review, but full production readiness and final client
-acceptance have not yet been established.
+This report confirms PARTIAL HOSTED DEVELOPMENT
+VERIFICATION ONLY.
+
+Full backend readiness, production readiness and final
+client acceptance remain pending.
