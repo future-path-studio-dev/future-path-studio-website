@@ -1,19 +1,33 @@
-# Backend Development Handover
+# Interim Backend Handover Report
 
 Project: Future Path Studio
 Developer: Prokash Mollik
 Role: Database and Backend Developer
-Date: 25 December 2026
+Original date: 25 December 2026
+Updated: 2 January 2027
 
-## 1. Database Foundation
+Status: INTERIM — PENDING FINAL INTEGRATION AND VERIFICATION
 
-- Configured Supabase database foundation.
-- Created version-controlled SQL migrations.
-- Implemented database relationships and constraints.
-- Configured Row Level Security policies.
-- Established development database verification.
+## 1. Purpose and scope
 
-## 2. Database Tables
+This report documents the backend implementation,
+branch-specific verification, partial hosted development
+verification and remaining integration requirements.
+
+It is not a declaration of complete backend readiness,
+production readiness or final client acceptance.
+
+## 2. Database foundation
+
+The initial database implementation established:
+
+- Version-controlled database migrations.
+- Database relationships and constraints.
+- Row Level Security policies.
+- Session-based database access.
+- Development database verification procedures.
+
+Existing database tables:
 
 - profiles
 - services
@@ -22,75 +36,234 @@ Date: 25 December 2026
 - consultation_requests
 - saved_resources
 
-## 3. Backend Implementation
+The administrator authorisation and database reconciliation
+work supersedes the relevant original implementation in
+PR #34.
 
-- Contact enquiry submission.
-- Consultation booking submission.
-- Resource enquiry submission.
-- Administrator enquiry management adapters.
-- Administrator consultation management adapters.
-- Secure administrator client listing.
+No additional migrations or hosted database changes are
+included in this documentation revision.
 
-## 4. Security
+## 3. Backend implementation status
 
-- Server-side administrator authorization.
-- Session-based Supabase access.
-- Row Level Security enforcement.
-- Server-side input validation.
-- Restricted database field access.
-- Safe handling of unavailable database configuration.
+| Component | Status |
+|---|---|
+| Initial database foundation | Implemented through PR #17 |
+| Admin enquiry and consultation adapters | Revised and pushed in PR #39; awaiting final integration and review |
+| Contact enquiry submission | Implemented in PR #40; gated submission integration pending |
+| Consultation booking submission | Implemented in PR #40; shared catalogue resolver and gate integration pending |
+| Resource enquiry submission | Implemented in PR #40; authentication correction and gate integration pending |
+| Admin client listing | Implemented in PR #41; interface coordination and review pending |
 
-## 5. Pull Requests
+PR #39 now follows the proposed Section 10 data contract,
+including explicit database columns, validated CamelCase
+response mapping, paginated results, consultation service
+names and structured status update results.
+
+Final interface coordination with Shahim remains pending.
+
+## 4. Security architecture
+
+The admin adapters retain:
+
+- Server-side administrator authorisation.
+- The authenticated user's Supabase cookie client.
+- Existing Row Level Security enforcement.
+- Server-side input and response validation.
+- Explicit database column selection.
+- Restricted status-only updates.
+- A maximum page size of 100.
+- Deterministic ordering.
+- Structured error responses and code-only logging.
+
+Public submission security is being revised separately
+through PR #52.
+
+The submission stores in PR #40 must use
+features/submissions/gatedWrites.ts instead of direct
+database inserts.
+
+The shared architecture supplies an action-specific,
+single-use submission permit after the required security
+checks. Gated write functions bind the permit to the
+visitor's verified identity and submission payload before
+calling the authorised database RPC.
+
+Binaya owns the submission gate, CAPTCHA provider,
+rate limiting and associated database migration.
+
+Integration of these dependencies is pending. The
+existing direct-insert submission stores must not be
+deployed as the final public submission implementation.
+
+## 5. Pull request status
 
 | PR | Description | Status |
 |---|---|---|
-| #17 | Database foundation | Merged |
-| #34 | Original admin backend | Superseding review pending |
-| #39 | Admin database adapters | CI passed, review pending |
-| #40 | Supabase submission stores | CI passed, review pending |
-| #41 | Secure admin client listing | CI passed, review pending |
+| #17 | Initial database foundation | Merged |
+| #34 | Original admin backend | Superseded; must not be merged |
+| #37 | Shared data contract and database reconciliation | Dependency; final approval and integration pending |
+| #39 | Admin database adapters | Revisions pushed in commit 8bd5e79; review and coordination pending |
+| #40 | Submission stores | Revisions required for PR #49 and PR #52 integration |
+| #41 | Secure admin client listing | Coordinate final interface with Shahim |
+| #42 | Backend handover documentation | Interim report; awaiting review |
+| #43 | Week 7 integration testing report | Historical local verification evidence |
+| #49 | Shared catalogue lookup | Integration dependency owned by Binaya |
+| #52 | Public submission security | Integration dependency owned by Binaya |
 
-## 6. Testing Results
+PR #34 has been superseded by administrator authorisation
+and database reconciliation work. Its migrations and
+authentication changes must not be merged.
 
-- Database RLS local verification: 127 tests passed.
-- Additional database verification: 92 tests passed.
+These statuses are based on the available project evidence
+and team feedback. Final merge approval remains with the
+team.
+
+## 6. Verification results
+
+### Historical database verification
+
+- Local RLS verification: 127 tests passed.
+- Additional local database verification: 92 tests passed.
 - Previously documented hosted verification: 96 checks passed.
-- PR #39: 174 unit tests passed.
-- PR #40: 150 unit tests passed.
-- PR #41: 151 unit tests passed.
-- ESLint, TypeScript and production builds passed.
-- GitHub CI passed for PRs #39, #40 and #41.
 
-Unit test totals are from separate branches and must not
-be added together as unique tests.
+These are historical results and have not been rerun as
+part of this documentation revision.
 
-## 7. Catalogue Inventory
+### Updated PR #39 verification
 
-- Services: 6/6 slugs found.
-- Resources: 7/7 slugs found.
-- Total: 13/13 catalogue slugs found.
-- No database changes were made during this comparison.
-- Full catalogue content approval remains pending.
+| Check | Result |
+|---|---|
+| Admin unit tests | 38 of 38 passed |
+| Full project unit tests | 216 of 216 passed |
+| TypeScript | Passed |
+| ESLint for changed admin files | Passed |
+| Next.js production build | Passed |
+| Generated pages | 40 of 40 |
+| Revision commit | 8bd5e79 |
 
-## 8. Remaining Tasks
+PR #39 was updated from the fetched develop branch.
 
-- Obtain pull request approvals.
-- Merge approved implementations into develop.
-- Align adapters with the approved data contract.
-- Integrate backend adapters with the administrator UI.
-- Complete live development Supabase integration testing.
-- Resolve or close superseded PR #34 after team confirmation.
-- Complete final backend acceptance and handover.
+### Previous branch-specific verification
 
-## 9. Dependencies
+- PR #40: 150 unit tests passed before the requested revisions.
+- PR #41: 151 unit tests passed before final interface coordination.
+- Previous branch-specific ESLint, TypeScript and build checks passed.
 
-- Binaya: Data contract, catalogue integration and migrations.
-- Shahim: Administrator frontend integration.
-- Utsab: Client portal and public catalogue integration.
-- Regan: Independent integrated testing.
+### Week 7 local integration
 
-## 10. Current Status
+- Combined unit tests: 195 passed.
+- Browser tests: 72 passed, 8 skipped.
+- Supabase was disabled during browser testing.
 
-Backend implementation has passed branch-specific automated
-checks. Final integrated verification, peer approval and
-production deployment remain outstanding.
+Test totals from different branches overlap and must not
+be added together as unique test coverage.
+
+These automated results do not establish successful live
+database writes or full integrated backend readiness.
+
+## 7. Catalogue inventory and hosted records
+
+The static website catalogue inventory identified:
+
+| Catalogue | Static slugs found |
+|---|---:|
+| Services | 6 of 6 |
+| Resources | 7 of 7 |
+| Total | 13 of 13 |
+
+These figures describe the static application catalogue,
+not the number of records in Supabase.
+
+The hosted development verification on 25 December 2026
+recorded:
+
+| Catalogue | Published hosted records |
+|---|---:|
+| Services | 0 |
+| Resources | 7 |
+
+These are historical published-record counts, not a
+complete or current inventory of every database row.
+
+The service catalogue still requires approved seed
+preparation and integration.
+
+No catalogue seeding or hosted database changes were
+performed as part of this report.
+
+PR #49 provides the shared published catalogue resolver.
+Submission stores must reuse that resolver rather than
+implement independent service lookups.
+
+## 8. Partial hosted development verification
+
+The Week 8 verification recorded successful:
+
+- Development Supabase connectivity.
+- Administrator authentication and role resolution.
+- Administrator access to the protected route.
+- Authorised administrator read queries.
+- Anonymous access restrictions for protected data.
+
+These checks confirm selected hosted development
+behaviour only.
+
+Administrator dashboard integration, authenticated
+submission testing, status mutation testing and complete
+database integration remain outstanding.
+
+SMTP delivery remains unresolved.
+
+Refer to the Week 8 hosted verification report for the
+detailed evidence and limitations.
+
+## 9. Remaining integration requirements
+
+- Obtain team approval for outstanding pull requests.
+- Confirm the final shared data contract.
+- Coordinate administrator interfaces with Shahim.
+- Integrate PR #49 catalogue lookup functions.
+- Integrate PR #52 gated submission architecture into PR #40.
+- Incorporate resource enquiry authentication commit 62a990d.
+- Replace direct submission inserts with gated writes.
+- Complete structured submission error handling.
+- Exclude unrelated booking page changes from PR #40.
+- Complete approved development catalogue seeding.
+- Resolve SMTP and password recovery email delivery.
+- Verify public submission security.
+- Verify authenticated client data isolation.
+- Verify live contact, resource and consultation submissions.
+- Verify administrator status updates using approved test records.
+- Complete integrated regression testing.
+- Obtain final team approval and acceptance.
+
+## 10. Team ownership and dependencies
+
+| Team member | Responsibility |
+|---|---|
+| Binaya | Shared data contract, catalogue resolver, reconciliation, submission security and migrations |
+| Prokash | Submission stores, admin data adapters, admin client listing and backend documentation |
+| Shahim | Administrator interfaces and frontend integration |
+| Utsab | Client portal, public catalogue and booking interface integration |
+| Regan | Independent review and integrated testing |
+
+Implementation and deployment must follow the agreed
+integration order.
+
+## 11. Final interim assessment
+
+The backend has completed substantial implementation,
+branch-specific automated testing and partial hosted
+development verification.
+
+However, pending pull request reviews, catalogue seeding,
+submission gate integration, SMTP delivery and live
+authenticated testing prevent a declaration of full
+backend readiness.
+
+This remains an INTERIM BACKEND HANDOVER REPORT until the
+combined backend has been integrated, tested and approved
+by the team.
+
+No unauthorised merges, database migrations, hosted
+database changes or production deployment are permitted.
