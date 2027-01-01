@@ -37,9 +37,10 @@ export default function Footer() {
 
         <div className="flex flex-col gap-2.5 text-xs/[normal] text-[#9bb0c4] min-[900px]:gap-[22px] min-[900px]:text-sm/[22px] min-[900px]:text-white">
           <p>© The Future Path Studio</p>
-          <p className="hidden whitespace-pre-wrap min-[900px]:block">
-            {"Privacy Policy  •  Terms"}
-          </p>
+          <nav aria-label="Legal navigation" className="flex flex-wrap gap-3">
+            <Link href="/privacy" className="hover:underline">Privacy Policy</Link>
+            <Link href="/terms" className="hover:underline">Terms</Link>
+          </nav>
         </div>
       </div>
     </footer>
