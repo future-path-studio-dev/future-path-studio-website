@@ -2,7 +2,9 @@
 
 Login, Register and Forgot Password on `feature/w2-binaya-auth`, based on `develop` (which includes the shared public layout, Services and Homepage from PRs #8–#10). Figma file `lagZ6ViqHTzVpszZMTW9u4`.
 
-**Real authentication is not connected.** No Supabase package, client or environment variables exist in the repository, and the Supabase setup (issue #6) has no branch yet. The forms validate input and then report that account access is not available yet. They never show a success state, never create a user or session, never set cookies and never redirect into a protected area.
+> **Update (Week 4):** Supabase authentication is now connected. See `docs/AUTH_INTEGRATION.md` for the architecture, the new states, the dashboard settings and the items still blocked by PR #17. The "What the backend developer needs" section below is kept for history.
+
+At the time of this UI work, real authentication was not connected: the forms validated input and then reported that account access was not available yet.
 
 ## Figma frames
 

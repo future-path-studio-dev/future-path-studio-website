@@ -1,25 +1,67 @@
-// Server-side only: imported solely by the "use server" actions in authService.ts.
-// Authentication boundary. The Server Actions in authService.ts only talk to
-// this interface, so connecting Supabase Auth (or another provider) means
-// implementing AuthProvider and returning it from getAuthProvider(). Nothing in
-// the pages or forms needs to change.
-//
-// No provider is configured yet (Supabase setup is tracked in issue #6), so
-// getAuthProvider() returns null and every valid submission reports
-// "unavailable". There are no fake users, sessions or cookies.
+import "server-only";
 
-export type SignInOutcome = "success" | "invalid_credentials";
-export type RegisterOutcome = "success" | "email_in_use";
+import { createIsolatedSupabaseClient, createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAuthProvider } from "./supabaseProvider";
+
+// Authentication boundary. The Server Actions in authService.ts only talk to
+// this interface, so the pages and forms do not depend on Supabase directly.
+//
+// getAuthProvider() returns null when Supabase is not configured (missing
+// NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY). Every valid
+// submission then reports "unavailable". There are no fake users, sessions or
+// cookies.
+
+export type SignInOutcome = "success" | "invalid_credentials" | "email_not_confirmed";
+/**
+ * "confirmation_required": a confirmation email was sent (or the address is
+ * already registered: Supabase hides that, so the UI cannot reveal it either).
+ * "account_created": email confirmation is disabled in the dashboard; the
+ * account exists but no session is kept, so the user still has to sign in.
+ */
+export type RegisterOutcome = "confirmation_required" | "account_created" | "email_in_use" | "weak_password";
+export type ConfirmEmailOutcome = "confirmed" | "invalid_link";
+/**
+ * "invalid_link": the recovery token is invalid, expired or already used.
+ * "password_rejected": the token was valid (and is now used up) but Supabase
+ * rejected the password (too weak, or the same as the current one).
+ * "reauthentication_needed": Supabase demanded reauthentication even for a
+ * freshly verified recovery; the change is refused and a new link is required.
+ * "success_sessions_not_revoked": the password changed, but revoking the
+ * account's other sessions failed; the user must be told.
+ */
+export type ResetPasswordOutcome =
+  | "success"
+  | "success_sessions_not_revoked"
+  | "invalid_link"
+  | "password_rejected"
+  | "reauthentication_needed";
 
 export interface AuthProvider {
-  /** Verify credentials and start a session (set the session cookies). */
-  signIn(input: { email: string; password: string; remember: boolean }): Promise<SignInOutcome>;
-  /** Create the client account; email confirmation may be required before sign-in. */
+  /** Verify credentials and start a session (sets the session cookies). Unconfirmed accounts never get a session. */
+  signIn(input: { email: string; password: string }): Promise<SignInOutcome>;
+  /** Create the client account. Email confirmation is required before sign-in. */
   register(input: { firstName: string; lastName: string; email: string; password: string }): Promise<RegisterOutcome>;
   /** Send a reset link. Must not reveal whether the email belongs to an account. */
   requestPasswordReset(input: { email: string }): Promise<void>;
+  /** Confirm an email address from a one-time link. Never signs the visitor in or changes their cookies. */
+  confirmEmail(input: { tokenHash: string }): Promise<ConfirmEmailOutcome>;
+  /**
+   * Verify a one-time recovery link and set the new password in the same
+   * request, then revoke the refresh tokens of every session for that account
+   * (issued access tokens stay valid until they expire). An existing signed-in
+   * session is never enough to change the password.
+   */
+  resetPassword(input: { tokenHash: string; password: string }): Promise<ResetPasswordOutcome>;
+  /** End the current session and clear the session cookies. */
+  signOut(): Promise<void>;
 }
 
-export function getAuthProvider(): AuthProvider | null {
-  return null;
+export async function getAuthProvider(): Promise<AuthProvider | null> {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) return null;
+  return createSupabaseAuthProvider(supabase, () => {
+    const isolated = createIsolatedSupabaseClient();
+    if (!isolated) throw new Error("Supabase is not configured");
+    return isolated;
+  });
 }
