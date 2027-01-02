@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+﻿import { test, expect } from '@playwright/test';
 
 for (const width of [390, 1440]) {
   test.describe(`Public pages at ${width}px`, () => {
@@ -7,7 +7,13 @@ for (const width of [390, 1440]) {
     test('About page links to contact', async ({ page }) => {
       await page.goto('/about');
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('About The Future Path Studio');
-      await page.getByRole('main').getByRole('link', { name: 'Contact Us', exact: true }).click();
+      const hero = page.locator('section').filter({
+      has: page.getByRole('heading', { level: 1, name: 'About The Future Path Studio' }),
+    });
+    const contactLink = hero.getByRole('link', { name: 'Contact Us', exact: true });
+    await expect(contactLink).toHaveCount(1);
+    await expect(contactLink).toHaveAttribute('href', '/contact');
+    await contactLink.click();
       await expect(page).toHaveURL(/\/contact$/);
     });
 
@@ -32,3 +38,4 @@ for (const width of [390, 1440]) {
     });
   });
 }
+
