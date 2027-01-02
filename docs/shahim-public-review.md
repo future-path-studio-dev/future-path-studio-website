@@ -1,3 +1,16 @@
-# Public page source review
+﻿# Week 2 - Public Page Review
 
-Reviewed develop snapshot 15b8163. About, FAQ and Contact already have responsive layouts and navigation. FAQ uses aria-expanded and aria-controls; five answers are marked pending client approval. Contact implements client validation, error focus, pending and failure states. Actual submission requires backend integration. Added desktop and mobile regression tests; execution is pending until run locally. No client approval or successful database submission is claimed.
+Reviewed About, FAQ and Contact pages.
+
+Fixed the ambiguous Contact Us locator by targeting the About hero section. Verified navigation, FAQ keyboard accessibility and contact form validation.
+
+Desktop (1440px) and mobile (390px) automated tests passed.
+
+Local verification:
+- ESLint passed excluding generated reports.
+- TypeScript passed.
+- Unit tests: 178 passed.
+- Production build passed.
+- Playwright: 112 passed.
+
+Limitations: Live backend submission and full manual visual auditing were not verified.
